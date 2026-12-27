@@ -102,6 +102,29 @@ data class OrderBlock(
     val mitigation: MitigationStatus
 )
 
+data class RejectionBlock(
+    val id: String,
+    val direction: MarketBias,
+    val originIndex: Int,
+    val timestampMs: Long,
+    val timeframe: String,
+    val upper: Double,
+    val lower: Double,
+    val wickRatio: Double,
+    val mitigation: MitigationStatus
+)
+
+data class BreakerBlock(
+    val id: String,
+    val direction: MarketBias,
+    val originIndex: Int,
+    val timestampMs: Long,
+    val timeframe: String,
+    val upper: Double,
+    val lower: Double,
+    val mitigation: MitigationStatus
+)
+
 data class LiquidityLevel(
     val id: String,
     val side: LiquiditySide,
@@ -179,6 +202,8 @@ data class SmcAnalysisResult(
     val structureEvents: List<StructureEvent>,
     val fvgs: List<FvgZone>,
     val orderBlocks: List<OrderBlock>,
+    val rejectionBlocks: List<RejectionBlock> = emptyList(),
+    val breakerBlocks: List<BreakerBlock> = emptyList(),
     val liquidityLevels: List<LiquidityLevel>,
     val sweeps: List<LiquiditySweep>,
     val premiumDiscount: PremiumDiscountRange?,
@@ -194,6 +219,8 @@ data class SmcAnalysisResult(
     val lastConfirmedSwingLow: SwingPoint? get() = externalSwings.lastOrNull { it.type == SwingType.LOW && it.confirmed }
     val unmitigatedFvgs: List<FvgZone> get() = fvgs.filter { it.mitigation != MitigationStatus.MITIGATED }
     val activeOrderBlocks: List<OrderBlock> get() = orderBlocks.filter { it.mitigation != MitigationStatus.MITIGATED }
+    val activeRejectionBlocks: List<RejectionBlock> get() = rejectionBlocks.filter { it.mitigation != MitigationStatus.MITIGATED }
+    val activeBreakerBlocks: List<BreakerBlock> get() = breakerBlocks.filter { it.mitigation != MitigationStatus.MITIGATED }
 }
 
 data class SessionLevelSet(

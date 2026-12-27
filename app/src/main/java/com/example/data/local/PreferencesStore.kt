@@ -31,6 +31,8 @@ data class ChartOverlaySettings(
     val showStructure: Boolean = true,
     val showFvg: Boolean = true,
     val showOrderBlocks: Boolean = true,
+    val showRejectionBlocks: Boolean = true,
+    val showBreakerBlocks: Boolean = true,
     val showLiquidity: Boolean = false,
     val showPremiumDiscount: Boolean = true,
     val showSessionLevels: Boolean = false
@@ -65,6 +67,8 @@ class PreferencesStore(private val context: Context) {
         val OV_STRUCT = booleanPreferencesKey("ov_struct")
         val OV_FVG = booleanPreferencesKey("ov_fvg")
         val OV_OB = booleanPreferencesKey("ov_ob")
+        val OV_RB = booleanPreferencesKey("ov_rb")
+        val OV_BB = booleanPreferencesKey("ov_bb")
         val OV_LIQ = booleanPreferencesKey("ov_liq")
         val OV_PD = booleanPreferencesKey("ov_pd")
         val OV_SESS = booleanPreferencesKey("ov_sess")
@@ -104,6 +108,8 @@ class PreferencesStore(private val context: Context) {
                 showStructure = p[Keys.OV_STRUCT] ?: true,
                 showFvg = p[Keys.OV_FVG] ?: true,
                 showOrderBlocks = p[Keys.OV_OB] ?: true,
+                showRejectionBlocks = p[Keys.OV_RB] ?: true,
+                showBreakerBlocks = p[Keys.OV_BB] ?: true,
                 showLiquidity = p[Keys.OV_LIQ] ?: false,
                 showPremiumDiscount = p[Keys.OV_PD] ?: true,
                 showSessionLevels = p[Keys.OV_SESS] ?: false
@@ -190,6 +196,8 @@ class PreferencesStore(private val context: Context) {
             it[Keys.OV_STRUCT] = overlays.showStructure
             it[Keys.OV_FVG] = overlays.showFvg
             it[Keys.OV_OB] = overlays.showOrderBlocks
+            it[Keys.OV_RB] = overlays.showRejectionBlocks
+            it[Keys.OV_BB] = overlays.showBreakerBlocks
             it[Keys.OV_LIQ] = overlays.showLiquidity
             it[Keys.OV_PD] = overlays.showPremiumDiscount
             it[Keys.OV_SESS] = overlays.showSessionLevels

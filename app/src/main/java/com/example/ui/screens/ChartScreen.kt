@@ -206,9 +206,11 @@ fun ChartScreen(
                     }
                     DropdownMenu(expanded = layersOpen, onDismissRequest = { layersOpen = false }) {
                         OverlayToggleItem("Volume", overlays.showVolume) { onUpdateOverlays(overlays.copy(showVolume = it)) }
-                        OverlayToggleItem("Structure (BOS/CHOCH/MSS)", overlays.showStructure) { onUpdateOverlays(overlays.copy(showStructure = it)) }
-                        OverlayToggleItem("Fair Value Gaps", overlays.showFvg) { onUpdateOverlays(overlays.copy(showFvg = it)) }
-                        OverlayToggleItem("Order Blocks", overlays.showOrderBlocks) { onUpdateOverlays(overlays.copy(showOrderBlocks = it)) }
+                        OverlayToggleItem("Structure (HH/HL/LH/LL & BOS/CHOCH)", overlays.showStructure) { onUpdateOverlays(overlays.copy(showStructure = it)) }
+                        OverlayToggleItem("Fair Value Gaps (FVG)", overlays.showFvg) { onUpdateOverlays(overlays.copy(showFvg = it)) }
+                        OverlayToggleItem("Order Blocks (OB)", overlays.showOrderBlocks) { onUpdateOverlays(overlays.copy(showOrderBlocks = it)) }
+                        OverlayToggleItem("Rejection Blocks (RB)", overlays.showRejectionBlocks) { onUpdateOverlays(overlays.copy(showRejectionBlocks = it)) }
+                        OverlayToggleItem("Breaker Blocks (BB)", overlays.showBreakerBlocks) { onUpdateOverlays(overlays.copy(showBreakerBlocks = it)) }
                         OverlayToggleItem("Equal Highs/Lows (EQH/EQL)", overlays.showLiquidity) { onUpdateOverlays(overlays.copy(showLiquidity = it)) }
                         OverlayToggleItem("Premium / Discount", overlays.showPremiumDiscount) { onUpdateOverlays(overlays.copy(showPremiumDiscount = it)) }
                         OverlayToggleItem("Session H/L & PDH/PDL", overlays.showSessionLevels) { onUpdateOverlays(overlays.copy(showSessionLevels = it)) }

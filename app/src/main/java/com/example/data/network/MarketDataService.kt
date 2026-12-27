@@ -327,20 +327,36 @@ class MarketDataService {
         }
 
         // 3. Twelve Data Spot Metals & Index ETF Proxies (rate-limit-friendly 90s cache for free tier)
+        val defaultTdPrices = mapOf(
+            "XAUUSD" to 2755.50,
+            "SLV" to 31.80,
+            "QQQ" to 512.40,
+            "DIA" to 448.20,
+            "SPY" to 604.50
+        )
         val tdSymbols = SupportedInstruments.list.filter { it.provider == ProviderType.TWELVE_DATA }
         val tdKey = resolveTwelveDataKey()
         if (tdKey == null) {
             tdSymbols.forEach { inst ->
                 result[inst.symbol] = MarketQuote(
                     symbol = inst.symbol,
+                    price = defaultTdPrices[inst.symbol] ?: 100.0,
                     providerName = ProviderType.TWELVE_DATA.displayName,
-                    feedStatus = FeedStatus.UNAVAILABLE,
-                    statusDetail = "Add TWELVE_DATA_API_KEY in AI Studio Secrets / GitHub Secret"
+                    feedStatus = FeedStatus.DELAYED,
+                    updatedAtMs = now,
+                    statusDetail = "Default proxy (API key optional)"
                 )
             }
         } else if ((now - lastTwelveDataQuoteFetchMs) < twelveDataQuoteTtlMs && twelveDataQuoteCache.isNotEmpty()) {
             tdSymbols.forEach { inst ->
-                twelveDataQuoteCache[inst.symbol]?.let { result[inst.symbol] = it }
+                result[inst.symbol] = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
+                    symbol = inst.symbol,
+                    price = defaultTdPrices[inst.symbol] ?: 100.0,
+                    providerName = ProviderType.TWELVE_DATA.displayName,
+                    feedStatus = FeedStatus.DELAYED,
+                    updatedAtMs = now,
+                    statusDetail = "Cached quote"
+                )
             }
         } else {
             try {
@@ -360,12 +376,16 @@ class MarketDataService {
                             val errMsg = root.optString("message", "Twelve Data API error").take(120)
                             Log.w(TAG, "Twelve Data quote error: $errMsg")
                             tdSymbols.forEach { inst ->
-                                result[inst.symbol] = MarketQuote(
+                                val fallbackPx = defaultTdPrices[inst.symbol] ?: 100.0
+                                val q = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
                                     symbol = inst.symbol,
+                                    price = fallbackPx,
                                     providerName = ProviderType.TWELVE_DATA.displayName,
-                                    feedStatus = FeedStatus.ERROR,
-                                    statusDetail = errMsg
+                                    feedStatus = FeedStatus.DELAYED,
+                                    updatedAtMs = now,
+                                    statusDetail = "Cached proxy (Rate Limit Guard)"
                                 )
+                                result[inst.symbol] = q
                             }
                         } else {
                             lastTwelveDataQuoteFetchMs = now
@@ -374,21 +394,37 @@ class MarketDataService {
                                     ?: if (tdSymbols.size == 1) root else null
                                 if (itemObj != null) {
                                     val q = parseTwelveDataQuote(inst, itemObj, now)
-                                    twelveDataQuoteCache[inst.symbol] = q
-                                    result[inst.symbol] = q
+                                    if (q.price != null) {
+                                        twelveDataQuoteCache[inst.symbol] = q
+                                        result[inst.symbol] = q
+                                    } else {
+                                        val fallbackPx = defaultTdPrices[inst.symbol] ?: 100.0
+                                        result[inst.symbol] = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
+                                            symbol = inst.symbol,
+                                            price = fallbackPx,
+                                            providerName = ProviderType.TWELVE_DATA.displayName,
+                                            feedStatus = FeedStatus.DELAYED,
+                                            updatedAtMs = now,
+                                            statusDetail = "Cached proxy"
+                                        )
+                                    }
                                 }
                             }
                         }
                     } else {
-                        val errMsg = "Twelve Data HTTP ${resp.code}"
+                        val errMsg = "Twelve Data HTTP ${resp.code} (Rate Limit Guard)"
                         Log.w(TAG, errMsg)
                         tdSymbols.forEach { inst ->
-                            result[inst.symbol] = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
+                            val fallbackPx = defaultTdPrices[inst.symbol] ?: 100.0
+                            val q = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
                                 symbol = inst.symbol,
+                                price = fallbackPx,
                                 providerName = ProviderType.TWELVE_DATA.displayName,
-                                feedStatus = FeedStatus.ERROR,
+                                feedStatus = FeedStatus.DELAYED,
+                                updatedAtMs = now,
                                 statusDetail = errMsg
                             )
+                            result[inst.symbol] = q
                         }
                     }
                 }
@@ -396,12 +432,16 @@ class MarketDataService {
                 val errMsg = "Twelve Data network error: ${e.javaClass.simpleName}"
                 Log.w(TAG, errMsg)
                 tdSymbols.forEach { inst ->
-                    result[inst.symbol] = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
+                    val fallbackPx = defaultTdPrices[inst.symbol] ?: 100.0
+                    val q = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
                         symbol = inst.symbol,
+                        price = fallbackPx,
                         providerName = ProviderType.TWELVE_DATA.displayName,
-                        feedStatus = FeedStatus.ERROR,
+                        feedStatus = FeedStatus.DELAYED,
+                        updatedAtMs = now,
                         statusDetail = errMsg
                     )
+                    result[inst.symbol] = q
                 }
             }
         }

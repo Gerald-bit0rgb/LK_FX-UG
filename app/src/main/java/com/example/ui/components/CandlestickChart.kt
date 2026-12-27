@@ -277,6 +277,38 @@ fun InteractiveCandlestickChart(
                 }
             }
 
+            // Rejection Blocks (RB)
+            if (overlays.showRejectionBlocks && smc != null) {
+                smc.rejectionBlocks.takeLast(6).forEach { rb ->
+                    if (rb.mitigation == MitigationStatus.MITIGATED) return@forEach
+                    val x1 = absIdxToX(rb.originIndex).coerceIn(0f, chartW)
+                    val yTop = priceToY(rb.upper).coerceIn(topPad, topPad + chartH)
+                    val yBot = priceToY(rb.lower).coerceIn(topPad, topPad + chartH)
+                    val c = if (rb.direction == MarketBias.BULLISH) BullishGreen else BearishRed
+                    drawRect(c.copy(alpha = 0.16f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(14f), (yBot - yTop).coerceAtLeast(6f)))
+                    drawRect(c.copy(alpha = 0.6f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(14f), (yBot - yTop).coerceAtLeast(6f)), style = Stroke(1.1f))
+                    labelPaint.color = c.toArgb()
+                    drawContext.canvas.nativeCanvas.drawText("RB (${rb.direction.label})", x1 + 6f, yTop + 16f, labelPaint)
+                    labelPaint.color = TextSecondary.toArgb()
+                }
+            }
+
+            // Breaker Blocks (BB)
+            if (overlays.showBreakerBlocks && smc != null) {
+                smc.breakerBlocks.takeLast(6).forEach { bb ->
+                    if (bb.mitigation == MitigationStatus.MITIGATED) return@forEach
+                    val x1 = absIdxToX(bb.originIndex).coerceIn(0f, chartW)
+                    val yTop = priceToY(bb.upper).coerceIn(topPad, topPad + chartH)
+                    val yBot = priceToY(bb.lower).coerceIn(topPad, topPad + chartH)
+                    val c = GoldAccent
+                    drawRect(c.copy(alpha = 0.18f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(14f), (yBot - yTop).coerceAtLeast(6f)))
+                    drawRect(c.copy(alpha = 0.65f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(14f), (yBot - yTop).coerceAtLeast(6f)), style = Stroke(1.2f))
+                    labelPaint.color = c.toArgb()
+                    drawContext.canvas.nativeCanvas.drawText("BB (${bb.direction.label})", x1 + 6f, yTop + 16f, labelPaint)
+                    labelPaint.color = TextSecondary.toArgb()
+                }
+            }
+
             // Swing Structure Labels (HH, HL, LH, LL) on confirmed swing points
             if (overlays.showStructure && smc != null) {
                 val allSwings = smc.externalSwings.filter { it.confirmed }

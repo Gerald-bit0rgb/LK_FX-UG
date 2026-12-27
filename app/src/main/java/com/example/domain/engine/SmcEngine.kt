@@ -102,6 +102,8 @@ object SmcEngine {
 
         val sortedEvents = structureEvents.sortedWith(compareBy({ it.timestampMs }, { it.tier.ordinal }))
         val orderBlocks = detectOrderBlocks(closedCandles, sortedEvents, timeframe)
+        val rejectionBlocks = detectRejectionBlocks(closedCandles, timeframe)
+        val breakerBlocks = detectBreakerBlocks(closedCandles, orderBlocks, timeframe)
         val liquidityLevels = detectLiquidityLevels(closedCandles, externalSwings, config.equalLevelTolerancePct, symbol)
         val sweeps = detectLiquiditySweeps(closedCandles, liquidityLevels, config.sweepMethod, symbol, timeframe)
 
@@ -135,6 +137,8 @@ object SmcEngine {
             structureEvents = sortedEvents,
             fvgs = fvgs,
             orderBlocks = orderBlocks,
+            rejectionBlocks = rejectionBlocks,
+            breakerBlocks = breakerBlocks,
             liquidityLevels = liquidityLevels,
             sweeps = sweeps,
             premiumDiscount = premiumDiscount,
@@ -750,5 +754,68 @@ object SmcEngine {
             }
             append("Position: $pdText. Active zones: $unmitFvg FVG(s), $activeOb OB(s), ${sweeps.size} recent sweep(s).")
         }
+    }
+
+    private fun detectRejectionBlocks(candles: List<Candle>, timeframe: String): List<com.example.data.model.RejectionBlock> {
+        val out = mutableListOf<com.example.data.model.RejectionBlock>()
+        for (i in 2 until candles.size) {
+            val c = candles[i]
+            val range = c.totalRange
+            if (range <= 0) continue
+            val upperWick = c.high - maxOf(c.open, c.close)
+            val lowerWick = minOf(c.open, c.close) - c.low
+            if (upperWick / range >= 0.55) {
+                out.add(
+                    com.example.data.model.RejectionBlock(
+                        id = "RB_B_${c.openTimeMs}",
+                        direction = MarketBias.BEARISH,
+                        originIndex = i,
+                        timestampMs = c.openTimeMs,
+                        timeframe = timeframe,
+                        upper = c.high,
+                        lower = maxOf(c.open, c.close),
+                        wickRatio = upperWick / range,
+                        mitigation = MitigationStatus.UNMITIGATED
+                    )
+                )
+            } else if (lowerWick / range >= 0.55) {
+                out.add(
+                    com.example.data.model.RejectionBlock(
+                        id = "RB_U_${c.openTimeMs}",
+                        direction = MarketBias.BULLISH,
+                        originIndex = i,
+                        timestampMs = c.openTimeMs,
+                        timeframe = timeframe,
+                        upper = minOf(c.open, c.close),
+                        lower = c.low,
+                        wickRatio = lowerWick / range,
+                        mitigation = MitigationStatus.UNMITIGATED
+                    )
+                )
+            }
+        }
+        return out.takeLast(10)
+    }
+
+    private fun detectBreakerBlocks(candles: List<Candle>, orderBlocks: List<OrderBlock>, timeframe: String): List<com.example.data.model.BreakerBlock> {
+        val out = mutableListOf<com.example.data.model.BreakerBlock>()
+        for (ob in orderBlocks) {
+            if (ob.mitigation == MitigationStatus.MITIGATED) {
+                val dir = if (ob.direction == MarketBias.BULLISH) MarketBias.BEARISH else MarketBias.BULLISH
+                out.add(
+                    com.example.data.model.BreakerBlock(
+                        id = "BB_${ob.id}",
+                        direction = dir,
+                        originIndex = ob.originIndex,
+                        timestampMs = ob.timestampMs,
+                        timeframe = timeframe,
+                        upper = ob.upper,
+                        lower = ob.lower,
+                        mitigation = MitigationStatus.UNMITIGATED
+                    )
+                )
+            }
+        }
+        return out.takeLast(8)
     }
 }
