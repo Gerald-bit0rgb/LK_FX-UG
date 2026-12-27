@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -42,6 +43,7 @@ import com.example.data.model.AppNotification
 import com.example.data.model.BreakMethod
 import com.example.data.model.JournalTrade
 import com.example.data.model.PriceAlert
+import com.example.data.model.SavedAnalysis
 import com.example.domain.engine.PerformanceSummary
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TerminalCard
@@ -56,7 +58,8 @@ import com.example.ui.viewmodel.MarketUiState
 
 enum class MoreTool(val title: String, val subtitle: String, val icon: ImageVector, val tint: Color) {
     JOURNAL("Trading Journal & Analytics", "Log trades, equity curve, strategies & risk calc", Icons.Outlined.Book, EmeraldPrimary),
-    SESSIONS("Trading Sessions & Levels", "DST-accurate Sydney, Tokyo, London & NY in EAT", Icons.Outlined.Schedule, GoldAccent),
+    ANALYSES("Saved Analyses & Reports", "Review archived MTF snapshots & Gemini AI reports", Icons.Outlined.Bookmarks, VioletAi),
+    SESSIONS("Trading Sessions & Killzones", "DST-accurate sessions, ICT killzones & OHLC levels", Icons.Outlined.Schedule, GoldAccent),
     CALENDAR("Economic Calendar & News", "High-impact macro schedule & verified ECB RSS headlines", Icons.Outlined.CalendarMonth, CyanInfo),
     ALERTS("Price Alerts & Notifications", "Active crossing alerts & notification centre", Icons.Outlined.NotificationsActive, GoldAccent),
     AI_PROVIDERS("AI Providers", "Gemini AI Logic & Tauric AI slots 1–3", Icons.Outlined.AutoAwesome, VioletAi),
@@ -71,6 +74,7 @@ fun MoreToolsHubScreen(
     prefs: AppPreferences,
     aiConfigs: List<AiProviderConfig>,
     tradesState: DataUiState<List<JournalTrade>>,
+    analysesState: DataUiState<List<SavedAnalysis>> = DataUiState.Success(emptyList()),
     alertsState: DataUiState<List<PriceAlert>>,
     notificationsState: DataUiState<List<AppNotification>>,
     performance: PerformanceSummary,
@@ -79,16 +83,22 @@ fun MoreToolsHubScreen(
     onAddTrade: (JournalTrade) -> Unit,
     onUpdateTrade: (String, Map<String, Any?>) -> Unit,
     onDeleteTrade: (String) -> Unit,
+    onDeleteAnalysis: (String) -> Unit = {},
+    onInspectSymbol: (String) -> Unit = {},
+    onPlotSessionLevels: () -> Unit = {},
     onAddAlert: (PriceAlert) -> Unit,
     onToggleAlert: (PriceAlert) -> Unit,
     onDeleteAlert: (String) -> Unit,
     onMarkNotifRead: (String) -> Unit,
+    onMarkAllNotifRead: () -> Unit = {},
     onDeleteNotif: (String) -> Unit,
+    onClearReadNotifs: () -> Unit = {},
     onRefreshNews: () -> Unit,
     onRefreshCalendar: () -> Unit = {},
     riskPrefill: RiskCalcPrefill? = null,
     onSaveTauric: (AiProviderSlot, String, String, String, Boolean) -> Unit,
     onTimezoneChange: (String) -> Unit,
+    onRiskDefaultsChange: (Double, Double, Double) -> Unit = { _, _, _ -> },
     onSmcConfigChange: (Int, Int, BreakMethod) -> Unit,
     onNotificationsToggle: (Boolean) -> Unit,
     onSignOut: () -> Unit,
@@ -121,11 +131,24 @@ fun MoreToolsHubScreen(
                     defaultRiskPct = prefs.riskPercent,
                     defaultMinRr = prefs.minRiskReward,
                     riskPrefill = riskPrefill,
+                    onSaveRiskDefaults = onRiskDefaultsChange,
                     onAddTrade = onAddTrade,
                     onUpdateTrade = onUpdateTrade,
                     onDeleteTrade = onDeleteTrade
                 )
-                MoreTool.SESSIONS -> SessionsScreen(marketState, prefs.timezoneId)
+                MoreTool.ANALYSES -> SavedAnalysesScreen(
+                    analysesState = analysesState,
+                    tzId = prefs.timezoneId,
+                    isGuest = isGuest,
+                    onInspectSymbol = onInspectSymbol,
+                    onDeleteAnalysis = onDeleteAnalysis,
+                    onSignInRequest = onSignInRequest
+                )
+                MoreTool.SESSIONS -> SessionsScreen(
+                    state = marketState,
+                    tzId = prefs.timezoneId,
+                    onPlotSessionLevels = onPlotSessionLevels
+                )
                 MoreTool.CALENDAR -> CalendarAndNewsScreen(marketState, prefs.timezoneId, onRefreshNews, onRefreshCalendar)
                 MoreTool.ALERTS -> AlertsAndNotificationsScreen(
                     defaultSymbol = marketState.selectedSymbol,
@@ -136,7 +159,9 @@ fun MoreToolsHubScreen(
                     onToggleAlert = onToggleAlert,
                     onDeleteAlert = onDeleteAlert,
                     onMarkNotifRead = onMarkNotifRead,
-                    onDeleteNotif = onDeleteNotif
+                    onMarkAllNotifRead = onMarkAllNotifRead,
+                    onDeleteNotif = onDeleteNotif,
+                    onClearReadNotifs = onClearReadNotifs
                 )
                 MoreTool.AI_PROVIDERS -> AiProvidersScreen(aiConfigs, marketState.sessionApiKeys, onSaveTauric)
                 MoreTool.SETTINGS -> SettingsProfileScreen(
@@ -145,6 +170,7 @@ fun MoreToolsHubScreen(
                     isGuest = isGuest,
                     prefs = prefs,
                     onTimezoneChange = onTimezoneChange,
+                    onRiskDefaultsChange = onRiskDefaultsChange,
                     onSmcConfigChange = onSmcConfigChange,
                     onNotificationsToggle = onNotificationsToggle,
                     onSignOut = onSignOut,

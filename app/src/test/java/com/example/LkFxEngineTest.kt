@@ -565,5 +565,53 @@ class LkFxEngineTest {
         val copiedText = TradeCopyHelper.formatFullSignal("EURUSD", bullPlan)
         assertTrue(copiedText.contains("EURUSD BUY"))
         assertTrue(copiedText.contains("TP1:") && copiedText.contains("TP2:"))
+
+        val usdQuotes = mapOf("EURUSD" to MarketQuote("EURUSD", price = 1.08, providerName = "Deriv Public", feedStatus = FeedStatus.LIVE))
+        val fxLotPlan = bullPlan.copy(entryMid = 1.0850, stopLoss = 1.0800)
+        // $10,000 * 1% = $100 risk / (0.0050 * 100,000) = 0.20 lots
+        val autoLots = TradeLifecycleEngine.calculateRecommendedSize("EURUSD", fxLotPlan, 10_000.0, 1.0, usdQuotes)
+        assertEquals(0.20, autoLots!!, 0.001)
+    }
+
+    @Test
+    fun `session engine evaluates ICT killzones and FX weekend state`() {
+        // Wednesday July 15, 2026 13:30 UTC -> 09:30 NY EDT -> inside NY AM Killzone (08:30-11:00 NY)
+        val nyAmUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.JULY, 15, 13, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertFalse(SessionEngine.isFxWeekendClosed(nyAmUtc))
+        val kz = SessionEngine.evaluateKillzones(nyAmUtc)
+        assertTrue(kz.first { it.name == "NY AM Killzone" }.active)
+        assertFalse(kz.first { it.name == "London Open Killzone" }.active)
+
+        // Saturday July 18, 2026 12:00 UTC -> FX Weekend Closed
+        val satUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.JULY, 18, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertTrue(SessionEngine.isFxWeekendClosed(satUtc))
+        assertTrue(SessionEngine.evaluateKillzones(satUtc).none { it.active })
+    }
+
+    @Test
+    fun `open trade evaluator detects TP HIT and SL HIT milestones`() {
+        val trade = JournalTrade(
+            id = "tr1",
+            symbol = "EURUSD",
+            direction = "LONG",
+            status = "OPEN",
+            entryPrice = 1.0850,
+            stopLoss = 1.0800,
+            takeProfit = 1.0950,
+            positionSize = 0.20
+        )
+        val tpQuote = mapOf("EURUSD" to MarketQuote("EURUSD", price = 1.0960, providerName = "Deriv", feedStatus = FeedStatus.LIVE))
+        val tpRes = TradeLifecycleEngine.evaluateOpenTrade(trade, tpQuote)
+        assertEquals("TP HIT", tpRes.milestoneLabel)
+
+        val slQuote = mapOf("EURUSD" to MarketQuote("EURUSD", price = 1.0790, providerName = "Deriv", feedStatus = FeedStatus.LIVE))
+        val slRes = TradeLifecycleEngine.evaluateOpenTrade(trade, slQuote)
+        assertEquals("SL HIT", slRes.milestoneLabel)
     }
 }

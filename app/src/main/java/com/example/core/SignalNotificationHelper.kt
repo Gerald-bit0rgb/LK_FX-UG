@@ -186,4 +186,53 @@ object SignalNotificationHelper {
             )
         }
     }
+
+    fun notifyOpenTradeMilestone(
+        context: Context,
+        tradeId: String,
+        symbol: String,
+        direction: String,
+        milestoneLabel: String,
+        livePrice: Double,
+        entryPrice: Double,
+        stopLoss: Double,
+        takeProfit: Double
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannel(context)
+
+        val liveStr = FormatUtils.formatPrice(livePrice, symbol)
+        val entryStr = FormatUtils.formatPrice(entryPrice, symbol)
+        val slStr = FormatUtils.formatPrice(stopLoss, symbol)
+        val tpStr = FormatUtils.formatPrice(takeProfit, symbol)
+        val title = "Journal $symbol $direction · $milestoneLabel"
+        val message = "Live: $liveStr | Entry: $entryStr | SL: $slStr | TP: $tpStr"
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            ("trade_$tradeId").hashCode(),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(
+                ("trade_${tradeId}_${milestoneLabel.hashCode()}").hashCode(),
+                notification
+            )
+        }
+    }
 }

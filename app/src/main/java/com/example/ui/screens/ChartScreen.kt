@@ -22,7 +22,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.AddAlert
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Layers
@@ -42,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,7 +65,9 @@ import com.example.data.local.ChartOverlaySettings
 import com.example.data.model.Candle
 import com.example.data.model.DrawingType
 import com.example.data.model.FeedStatus
+import com.example.data.model.JournalTrade
 import com.example.data.model.MarketBias
+import com.example.data.model.PriceAlert
 import com.example.data.model.SavedDrawing
 import com.example.data.model.SupportedInstruments
 import com.example.data.model.Timeframe
@@ -72,7 +78,9 @@ import com.example.ui.components.ErrorStateView
 import com.example.ui.components.FeedStatusBadge
 import com.example.ui.components.InteractiveCandlestickChart
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.QuickPriceAlertDialog
 import com.example.ui.components.StatusPill
+import com.example.ui.components.buildJournalTradeFromPlan
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
@@ -107,12 +115,16 @@ fun ChartScreen(
     onSaveDrawing: (SavedDrawing) -> Unit,
     onDeleteDrawing: (String) -> Unit,
     onToggleWatchlist: (String) -> Unit = {},
+    onAddAlert: (PriceAlert) -> Unit = {},
+    onLogSignalToJournal: (JournalTrade) -> Unit = {},
     onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit = { _, _, _, _, _ -> }
 ) {
     var symbolMenuOpen by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
     var drawingsDialogOpen by remember { mutableStateOf(false) }
+    var alertDialogOpen by remember { mutableStateOf(false) }
     var magnetEnabled by remember { mutableStateOf(true) }
+    var chartResetCounter by remember { mutableIntStateOf(0) }
     var activeTool by remember { mutableStateOf<DrawingType?>(null) }
     var hoveredCandle by remember { mutableStateOf<Candle?>(null) }
     val isWatched = state.selectedSymbol in watchlistSymbols
@@ -201,6 +213,21 @@ fun ChartScreen(
                         OverlayToggleItem("Premium / Discount", overlays.showPremiumDiscount) { onUpdateOverlays(overlays.copy(showPremiumDiscount = it)) }
                         OverlayToggleItem("Session H/L & PDH/PDL", overlays.showSessionLevels) { onUpdateOverlays(overlays.copy(showSessionLevels = it)) }
                     }
+                }
+                IconButton(
+                    onClick = { alertDialogOpen = true },
+                    modifier = Modifier.testTag("chart_quick_alert_button")
+                ) {
+                    Icon(Icons.Outlined.AddAlert, contentDescription = "Set price alert", tint = GoldAccent)
+                }
+                IconButton(
+                    onClick = {
+                        chartResetCounter++
+                        hoveredCandle = null
+                    },
+                    modifier = Modifier.testTag("chart_reset_zoom")
+                ) {
+                    Icon(Icons.Outlined.CenterFocusStrong, contentDescription = "Jump to live & reset zoom", tint = TextSecondary)
                 }
                 IconButton(onClick = onRefresh, modifier = Modifier.testTag("chart_refresh_button")) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "Refresh chart", tint = TextSecondary)
@@ -305,6 +332,31 @@ fun ChartScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                onLogSignalToJournal(
+                                    buildJournalTradeFromPlan(
+                                        symbol = state.selectedSymbol,
+                                        plan = activePlan,
+                                        balance = defaultBalance,
+                                        riskPercent = defaultRiskPct,
+                                        quotes = state.quotes,
+                                        strategyLabel = "LK_FX Chart ${state.selectedTimeframe.code}",
+                                        entryReason = mtfMatch?.directionAnalysis?.summaryExplanation
+                                            ?: state.smcResult?.summaryExplanation.orEmpty(),
+                                        signalId = "${state.selectedSymbol}_chart_${state.selectedTimeframe.code}"
+                                    )
+                                )
+                            },
+                            modifier = Modifier.testTag("chart_log_journal")
+                        ) {
+                            Icon(
+                                Icons.Outlined.BookmarkAdd,
+                                contentDescription = "Send signal to Trading Journal",
+                                tint = EmeraldPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 onSendToRiskCalc(
@@ -453,6 +505,7 @@ fun ChartScreen(
                     isDailyOrHigher = state.selectedTimeframe in setOf(Timeframe.D1, Timeframe.W1),
                     bidPrice = state.selectedQuote?.bid,
                     magnetSnap = magnetEnabled,
+                    resetSignal = chartResetCounter,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -551,6 +604,20 @@ fun ChartScreen(
             },
             confirmButton = {
                 TextButton(onClick = { drawingsDialogOpen = false }) { Text("Done") }
+            }
+        )
+    }
+
+    if (alertDialogOpen) {
+        QuickPriceAlertDialog(
+            symbol = state.selectedSymbol,
+            livePrice = state.selectedQuote?.price,
+            plan = activePlan,
+            timeframeCode = state.selectedTimeframe.code,
+            onDismiss = { alertDialogOpen = false },
+            onCreate = {
+                onAddAlert(it)
+                alertDialogOpen = false
             }
         )
     }

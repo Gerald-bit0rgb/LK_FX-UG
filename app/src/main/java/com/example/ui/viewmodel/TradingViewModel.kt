@@ -18,6 +18,7 @@ import com.example.data.model.MarketQuote
 import com.example.data.model.MtfAnalysisResult
 import com.example.data.model.MtfConfig
 import com.example.data.model.ProviderType
+import com.example.data.model.SavedDrawing
 import com.example.data.model.SessionLevelSet
 import com.example.core.FormatUtils
 import com.example.data.model.SetupStatus
@@ -29,6 +30,7 @@ import com.example.data.model.TradePlan
 import com.example.data.network.EconomicEvent
 import com.example.data.network.MarketDataService
 import com.example.data.network.NewsArticle
+import com.example.domain.engine.KillzoneStatus
 import com.example.domain.engine.LifecycleNotificationEvent
 import com.example.domain.engine.MtfEngine
 import com.example.domain.engine.SessionEngine
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -74,6 +77,8 @@ data class MarketUiState(
     val chartSignalPlan: TradePlan? = null,
     val sessionLevels: SessionLevelSet = SessionLevelSet(),
     val sessions: List<TradingSessionStatus> = SessionEngine.evaluateSessions(),
+    val killzones: List<KillzoneStatus> = SessionEngine.evaluateKillzones(),
+    val fxWeekendClosed: Boolean = SessionEngine.isFxWeekendClosed(),
     val mtfConfig: MtfConfig = MtfConfig(),
     val mtfResult: MtfAnalysisResult? = null,
     val mtfLoading: Boolean = false,
@@ -117,6 +122,9 @@ class TradingViewModel(
     val aiConfigs: StateFlow<List<AiProviderConfig>> = preferencesStore.aiConfigsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val guestDrawings: StateFlow<List<SavedDrawing>> = preferencesStore.guestDrawingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private val _signalEvents = MutableSharedFlow<SignalAlertEvent>(extraBufferCapacity = 16)
     val signalEvents: SharedFlow<SignalAlertEvent> = _signalEvents.asSharedFlow()
 
@@ -132,12 +140,31 @@ class TradingViewModel(
     private var lastSmcConfig: SmcConfig = SmcConfig()
 
     init {
-        refreshQuotes()
-        loadSelectedChart()
-        runMtfAnalysis()
-        startTickerAndSessionLoop()
-        fetchNews()
-        fetchEconomicCalendar()
+        viewModelScope.launch {
+            val savedPrefs = runCatching { preferencesStore.preferencesFlow.first() }.getOrNull()
+            if (savedPrefs != null) {
+                lastSmcConfig = savedPrefs.smcConfig
+                val restoredInst = SupportedInstruments.bySymbol(savedPrefs.defaultSymbol)
+                _state.update { st ->
+                    val tf = if (st.selectedTimeframe in restoredInst.supportedTimeframes) {
+                        st.selectedTimeframe
+                    } else {
+                        restoredInst.supportedTimeframes.firstOrNull() ?: Timeframe.H1
+                    }
+                    st.copy(
+                        selectedSymbol = restoredInst.symbol,
+                        selectedTimeframe = tf,
+                        mtfConfig = savedPrefs.mtfConfig
+                    )
+                }
+            }
+            refreshQuotes()
+            loadSelectedChart()
+            runMtfAnalysis()
+            startTickerAndSessionLoop()
+            fetchNews()
+            fetchEconomicCalendar()
+        }
     }
 
     private fun startTickerAndSessionLoop() {
@@ -148,7 +175,13 @@ class TradingViewModel(
             while (isActive) {
                 delay(30_000L)
                 tick++
-                _state.update { it.copy(sessions = SessionEngine.evaluateSessions()) }
+                _state.update {
+                    it.copy(
+                        sessions = SessionEngine.evaluateSessions(),
+                        killzones = SessionEngine.evaluateKillzones(),
+                        fxWeekendClosed = SessionEngine.isFxWeekendClosed()
+                    )
+                }
                 refreshQuotes(silent = true)
                 if (tick % 2 == 0) {
                     checkWatchlistSignals(silent = true)
@@ -282,6 +315,7 @@ class TradingViewModel(
 
     fun updateMtfConfig(config: MtfConfig) {
         _state.update { it.copy(mtfConfig = config) }
+        viewModelScope.launch { preferencesStore.updateMtfConfig(config) }
         if (MtfEngine.isValidHierarchy(config)) {
             runMtfAnalysis()
         } else {
@@ -616,6 +650,9 @@ class TradingViewModel(
 
     fun updateRiskDefaults(balance: Double, riskPct: Double, minRr: Double) {
         viewModelScope.launch { preferencesStore.setRiskDefaults(balance, riskPct, minRr) }
+        _state.update {
+            it.copy(mtfConfig = it.mtfConfig.copy(minRiskReward = minRr.coerceIn(0.5, 20.0)))
+        }
     }
 
     fun updateNotificationsEnabled(enabled: Boolean) {
@@ -629,5 +666,13 @@ class TradingViewModel(
         _state.update {
             it.copy(sessionApiKeys = it.sessionApiKeys + (slot to sessionKey.trim()))
         }
+    }
+
+    fun saveGuestDrawing(drawing: SavedDrawing) {
+        viewModelScope.launch { preferencesStore.saveGuestDrawing(drawing) }
+    }
+
+    fun deleteGuestDrawing(drawingId: String) {
+        viewModelScope.launch { preferencesStore.deleteGuestDrawing(drawingId) }
     }
 }

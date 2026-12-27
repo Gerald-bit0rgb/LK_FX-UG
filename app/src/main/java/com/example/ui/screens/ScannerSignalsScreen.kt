@@ -645,6 +645,13 @@ private fun SignalPlanGrid(
     Spacer(Modifier.height(8.dp))
     OutlinedButton(
         onClick = {
+            val autoSize = TradeLifecycleEngine.calculateRecommendedSize(
+                symbol = symbol,
+                plan = plan,
+                balance = defaultBalance,
+                riskPercent = defaultRiskPct,
+                quotes = quotes
+            ) ?: 0.0
             onLogSignalToJournal(
                 JournalTrade(
                     symbol = symbol,
@@ -653,7 +660,8 @@ private fun SignalPlanGrid(
                     entryPrice = plan.entryMid,
                     stopLoss = plan.stopLoss,
                     takeProfit = plan.takeProfit2,
-                    positionSize = 0.0,
+                    positionSize = autoSize,
+                    riskPercent = defaultRiskPct,
                     plannedRr = plan.riskRewardTp2,
                     timeframe = plan.timeframe,
                     strategy = "LK_FX MTF ${mtf.config.directionTf.code}/${mtf.config.middleTf.code}/${mtf.config.entryTf.code}",

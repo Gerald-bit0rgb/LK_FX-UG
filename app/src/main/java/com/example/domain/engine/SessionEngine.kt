@@ -23,6 +23,26 @@ data class TradingSessionStatus(
     val transitionLabel: String
 )
 
+data class KillzoneDef(
+    val name: String,
+    val description: String,
+    val sourceTzId: String,
+    val startHour: Int,
+    val startMinute: Int,
+    val endHour: Int,
+    val endMinute: Int
+)
+
+data class KillzoneStatus(
+    val name: String,
+    val description: String,
+    val startTimeMs: Long,
+    val endTimeMs: Long,
+    val active: Boolean,
+    val minutesUntilTransition: Long,
+    val transitionLabel: String
+)
+
 /**
  * DST-accurate forex/global trading sessions using java.util.TimeZone IANA IDs.
  * Never hardcodes London/New York UTC offsets.
@@ -34,6 +54,71 @@ object SessionEngine {
         TradingSessionDef("London", "Europe/London", openHourLocal = 8, closeHourLocal = 17),
         TradingSessionDef("New York", "America/New_York", openHourLocal = 8, closeHourLocal = 17)
     )
+
+    val killzones = listOf(
+        KillzoneDef("Asian Range", "Liquidity buildup & range setting", "America/New_York", 20, 0, 24, 0),
+        KillzoneDef("London Open Killzone", "High-probability London sweep & MSS", "America/New_York", 2, 0, 5, 0),
+        KillzoneDef("NY AM Killzone", "Peak FX & Indices expansion window", "America/New_York", 8, 30, 11, 0),
+        KillzoneDef("NY PM Killzone", "Afternoon continuation / reversal window", "America/New_York", 13, 30, 16, 0)
+    )
+
+    fun isFxWeekendClosed(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val ny = Calendar.getInstance(TimeZone.getTimeZone("America/New_York")).apply {
+            timeInMillis = nowMs
+        }
+        val day = ny.get(Calendar.DAY_OF_WEEK)
+        val minsOfDay = ny.get(Calendar.HOUR_OF_DAY) * 60 + ny.get(Calendar.MINUTE)
+        return when (day) {
+            Calendar.SATURDAY -> true
+            Calendar.FRIDAY -> minsOfDay >= 17 * 60
+            Calendar.SUNDAY -> minsOfDay < 17 * 60
+            else -> false
+        }
+    }
+
+    fun evaluateKillzones(nowMs: Long = System.currentTimeMillis()): List<KillzoneStatus> {
+        val weekendClosed = isFxWeekendClosed(nowMs)
+        return killzones.map { kz ->
+            val startMs = TimeUtils.localHourToEpochMs(nowMs, kz.sourceTzId, kz.startHour, kz.startMinute)
+            val endMs = if (kz.endHour >= 24) {
+                TimeUtils.localHourToEpochMs(nowMs, kz.sourceTzId, 0, 0) + 86_400_000L
+            } else {
+                TimeUtils.localHourToEpochMs(nowMs, kz.sourceTzId, kz.endHour, kz.endMinute)
+            }
+            val nyCal = Calendar.getInstance(TimeZone.getTimeZone(kz.sourceTzId)).apply { timeInMillis = nowMs }
+            val dayOfWeek = nyCal.get(Calendar.DAY_OF_WEEK)
+            val active = !weekendClosed && nowMs in startMs until endMs &&
+                (dayOfWeek in Calendar.MONDAY..Calendar.FRIDAY || (dayOfWeek == Calendar.SUNDAY && kz.startHour >= 17))
+
+            val (mins, label) = when {
+                active -> ((endMs - nowMs) / 60_000L) to "Ends in"
+                !weekendClosed && nowMs < startMs -> ((startMs - nowMs) / 60_000L) to "Starts in"
+                else -> {
+                    val nextDay = Calendar.getInstance(TimeZone.getTimeZone(kz.sourceTzId)).apply {
+                        timeInMillis = startMs
+                        add(Calendar.DAY_OF_YEAR, 1)
+                        while (get(Calendar.DAY_OF_WEEK) == Calendar.SATURDAY ||
+                            (get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY && kz.startHour < 17) ||
+                            (get(Calendar.DAY_OF_WEEK) == Calendar.FRIDAY && kz.startHour >= 17)
+                        ) {
+                            add(Calendar.DAY_OF_YEAR, 1)
+                        }
+                    }
+                    ((nextDay.timeInMillis - nowMs) / 60_000L) to "Starts in"
+                }
+            }
+
+            KillzoneStatus(
+                name = kz.name,
+                description = kz.description,
+                startTimeMs = startMs,
+                endTimeMs = endMs,
+                active = active,
+                minutesUntilTransition = mins.coerceAtLeast(0L),
+                transitionLabel = label
+            )
+        }
+    }
 
     fun evaluateSessions(nowMs: Long = System.currentTimeMillis()): List<TradingSessionStatus> {
         return sessions.map { def ->

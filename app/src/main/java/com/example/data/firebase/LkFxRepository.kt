@@ -327,6 +327,23 @@ class LkFxRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun deleteAnalysis(analysisId: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/analyses/$analysisId"
+        return try {
+            val uid = requireUserId()
+            require(analysisId.isNotBlank()) { "Analysis ID required" }
+            val ref = db.collection("users").document(uid).collection("analyses").document(analysisId)
+            docPath = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // --- NOTIFICATIONS ---
 
     suspend fun addNotification(category: String, title: String, message: String, symbol: String): Result<String> {
@@ -371,6 +388,29 @@ class LkFxRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun markAllNotificationsRead(notificationIds: List<String>): Result<Unit> {
+        if (notificationIds.isEmpty()) return Result.success(Unit)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/notifications"
+        return try {
+            val uid = requireUserId()
+            val col = db.collection("users").document(uid).collection("notifications")
+            docPath = col.path
+            notificationIds.filter { it.isNotBlank() }.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.update(col.document(id), mapOf("unread" to false, "updatedAt" to FieldValue.serverTimestamp()))
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteNotification(notificationId: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/notifications/$notificationId"
         return try {
@@ -378,6 +418,27 @@ class LkFxRepository(private val db: FirebaseFirestore) {
             val ref = db.collection("users").document(uid).collection("notifications").document(notificationId)
             docPath = ref.path
             ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearNotifications(notificationIds: List<String>): Result<Unit> {
+        if (notificationIds.isEmpty()) return Result.success(Unit)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/notifications"
+        return try {
+            val uid = requireUserId()
+            val col = db.collection("users").document(uid).collection("notifications")
+            docPath = col.path
+            notificationIds.filter { it.isNotBlank() }.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id -> batch.delete(col.document(id)) }
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

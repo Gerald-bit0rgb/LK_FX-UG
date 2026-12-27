@@ -24,9 +24,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Surface
@@ -100,6 +103,7 @@ fun DashboardScreen(
     watchlistSymbols: Set<String> = emptySet(),
     defaultBalance: Double = 10_000.0,
     defaultRiskPct: Double = 1.0,
+    openFloatingPnl: Double? = null,
     onSelectSymbol: (String) -> Unit,
     onToggleWatchlist: (String) -> Unit = {},
     onRefresh: () -> Unit,
@@ -114,9 +118,24 @@ fun DashboardScreen(
     val mtf = state.mtfResult
     val overlaps = SessionEngine.activeOverlaps(state.sessions)
     var selectedFilter by remember { mutableStateOf<AssetClass?>(null) }
-    val filteredInstruments = remember(selectedFilter) {
-        if (selectedFilter == null) SupportedInstruments.list
-        else SupportedInstruments.list.filter { it.assetClass == selectedFilter }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredInstruments = remember(selectedFilter, searchQuery) {
+        val q = searchQuery.trim()
+        SupportedInstruments.list.filter { inst ->
+            val catOk = selectedFilter == null || inst.assetClass == selectedFilter
+            val qOk = q.isEmpty() ||
+                inst.symbol.contains(q, ignoreCase = true) ||
+                inst.displayName.contains(q, ignoreCase = true)
+            catOk && qOk
+        }
+    }
+    val activeWatchSetups = remember(state.watchlistSignals, watchlistSymbols) {
+        watchlistSymbols.sorted().mapNotNull { sym ->
+            val res = state.watchlistSignals[sym]
+            if (res?.tradePlan != null && (res.status.name == "CONFIRMED" || res.status.name == "DEVELOPING")) {
+                sym to res
+            } else null
+        }
     }
 
     LazyColumn(
@@ -494,22 +513,28 @@ fun DashboardScreen(
                     )
                 }
                 TerminalCard(modifier = Modifier.weight(1f), onClick = onOpenJournal) {
-                    Text("NET P&L", style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1)
+                    Text(if (openFloatingPnl != null) "LIVE / NET P&L" else "NET P&L", style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1)
                     Spacer(Modifier.height(4.dp))
+                    val displayPnl = openFloatingPnl ?: performance.netPnl
                     Text(
-                        if (performance.closedTrades == 0) "$0.00" else FormatUtils.formatCurrency(performance.netPnl),
+                        if (performance.closedTrades == 0 && openFloatingPnl == null) "$0.00" else FormatUtils.formatCurrency(displayPnl),
                         style = MonoPriceMedium,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                         color = when {
-                            performance.netPnl > 0 -> BullishGreen
-                            performance.netPnl < 0 -> BearishRed
+                            displayPnl > 0 -> BullishGreen
+                            displayPnl < 0 -> BearishRed
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                     )
                     Spacer(Modifier.height(2.dp))
-                    Text("${performance.openTrades} open", style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1)
+                    Text(
+                        if (openFloatingPnl != null) "${performance.openTrades} open (live)" else "${performance.openTrades} open",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (openFloatingPnl != null) CyanInfo else TextSecondary,
+                        maxLines = 1
+                    )
                 }
                 TerminalCard(modifier = Modifier.weight(1f), onClick = onOpenAlerts) {
                     Text("ALERTS", style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1)
@@ -521,11 +546,62 @@ fun DashboardScreen(
             }
         }
 
+        if (activeWatchSetups.isNotEmpty()) {
+            item(key = "home_watchlist_triggers") {
+                TerminalCard(borderColor = EmeraldPrimary.copy(alpha = 0.55f)) {
+                    Text("Triggered Watchlist Setups (${activeWatchSetups.size})", style = MaterialTheme.typography.titleSmall, color = EmeraldPrimary)
+                    Spacer(Modifier.height(6.dp))
+                    activeWatchSetups.take(3).forEach { (sym, res) ->
+                        val plan = res.tradePlan ?: return@forEach
+                        val isLong = plan.direction == MarketBias.BULLISH
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectSymbol(sym)
+                                    onOpenChart()
+                                }
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "$sym · ${if (isLong) "BUY" else "SELL"} (${res.status.label})",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isLong) BullishGreen else BearishRed
+                            )
+                            Text(
+                                "E:${FormatUtils.formatPrice(plan.entryMid, sym)} TP:${FormatUtils.formatPrice(plan.takeProfit1, sym)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Watchlist Header
         item {
             SectionHeader(
                 title = "Live Markets & References",
                 subtitle = "Public feeds labeled honestly · Tap any instrument to analyze"
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search symbol or name (e.g. BTC, V75, EURUSD, Gold)") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("home_market_search")
             )
         }
 

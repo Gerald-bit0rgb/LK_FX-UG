@@ -117,6 +117,7 @@ fun JournalPerformanceScreen(
     defaultMinRr: Double,
     riskPrefill: RiskCalcPrefill? = null,
     initialTab: Int = if (riskPrefill != null) 2 else 0,
+    onSaveRiskDefaults: (Double, Double, Double) -> Unit = { _, _, _ -> },
     onAddTrade: (JournalTrade) -> Unit,
     onUpdateTrade: (String, Map<String, Any?>) -> Unit,
     onDeleteTrade: (String) -> Unit
@@ -124,6 +125,7 @@ fun JournalPerformanceScreen(
     var tab by remember(initialTab, riskPrefill) { mutableIntStateOf(if (riskPrefill != null) 2 else initialTab) }
     var showAddDialog by remember { mutableStateOf(false) }
     var closingTrade by remember { mutableStateOf<JournalTrade?>(null) }
+    var editingTrade by remember { mutableStateOf<JournalTrade?>(null) }
     val context = LocalContext.current
 
     val trades = (tradesState as? DataUiState.Success)?.data.orEmpty()
@@ -172,11 +174,22 @@ fun JournalPerformanceScreen(
                         context.startActivity(Intent.createChooser(share, "Export Journal JSON"))
                     },
                     onCloseTrade = { closingTrade = it },
+                    onEditTrade = { editingTrade = it },
+                    onMoveToBe = { trade ->
+                        onUpdateTrade(trade.id, mapOf("stopLoss" to trade.entryPrice))
+                    },
                     onDeleteTrade = onDeleteTrade,
                     onAddClick = { showAddDialog = true }
                 )
                 1 -> PerformanceAnalyticsTab(performance)
-                2 -> RiskCalculatorTab(defaultBalance, defaultRiskPct, defaultMinRr, quotes, riskPrefill)
+                2 -> RiskCalculatorTab(
+                    defaultBalance = defaultBalance,
+                    defaultRiskPct = defaultRiskPct,
+                    defaultMinRr = defaultMinRr,
+                    quotes = quotes,
+                    prefill = riskPrefill,
+                    onSaveRiskDefaults = onSaveRiskDefaults
+                )
             }
         }
     }
@@ -223,6 +236,31 @@ fun JournalPerformanceScreen(
             }
         )
     }
+
+    editingTrade?.let { trade ->
+        EditOpenTradeDialog(
+            trade = trade,
+            onDismiss = { editingTrade = null },
+            onSaveEdit = { newSl, newTp, newSize ->
+                val rr = MtfEngine.calculateRiskReward(
+                    if (trade.direction.equals("LONG", true)) MarketBias.BULLISH else MarketBias.BEARISH,
+                    trade.entryPrice,
+                    newSl,
+                    newTp
+                ) ?: trade.plannedRr
+                onUpdateTrade(
+                    trade.id,
+                    mapOf(
+                        "stopLoss" to newSl,
+                        "takeProfit" to newTp,
+                        "positionSize" to newSize,
+                        "plannedRr" to rr
+                    )
+                )
+                editingTrade = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -232,6 +270,8 @@ private fun JournalListTab(
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
     onCloseTrade: (JournalTrade) -> Unit,
+    onEditTrade: (JournalTrade) -> Unit,
+    onMoveToBe: (JournalTrade) -> Unit,
     onDeleteTrade: (String) -> Unit,
     onAddClick: () -> Unit
 ) {
@@ -333,8 +373,31 @@ private fun JournalListTab(
                             }
                             if (t.status == "OPEN") {
                                 Spacer(Modifier.height(8.dp))
-                                OutlinedButton(onClick = { onCloseTrade(t) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                                    Text("Close Trade & Calculate P&L")
+                                val isAtBe = kotlin.math.abs(t.stopLoss - t.entryPrice) <= (t.entryPrice * 0.00005)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (!isAtBe) {
+                                        OutlinedButton(
+                                            onClick = { onMoveToBe(t) },
+                                            modifier = Modifier.weight(1f).height(48.dp)
+                                        ) {
+                                            Text("SL → BE", maxLines = 1)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onEditTrade(t) },
+                                        modifier = Modifier.weight(0.85f).height(48.dp)
+                                    ) {
+                                        Text("Edit", maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onCloseTrade(t) },
+                                        modifier = Modifier.weight(1.1f).height(48.dp)
+                                    ) {
+                                        Text("Close", maxLines = 1)
+                                    }
                                 }
                             }
                         }
@@ -448,12 +511,14 @@ private fun RiskCalculatorTab(
     defaultRiskPct: Double,
     defaultMinRr: Double,
     quotes: Map<String, MarketQuote> = emptyMap(),
-    prefill: RiskCalcPrefill? = null
+    prefill: RiskCalcPrefill? = null,
+    onSaveRiskDefaults: (Double, Double, Double) -> Unit = { _, _, _ -> }
 ) {
     var symbol by remember(prefill) { mutableStateOf(prefill?.symbol ?: "BTCUSDT") }
     var direction by remember(prefill) { mutableStateOf(prefill?.direction ?: MarketBias.BULLISH) }
-    var balance by remember { mutableStateOf(defaultBalance.toString()) }
-    var riskPct by remember { mutableStateOf(defaultRiskPct.toString()) }
+    var balance by remember(defaultBalance) { mutableStateOf(defaultBalance.toInt().toString()) }
+    var riskPct by remember(defaultRiskPct) { mutableStateOf(defaultRiskPct.toString()) }
+    var savedDefaults by remember(defaultBalance, defaultRiskPct) { mutableStateOf(false) }
     var entry by remember(prefill) { mutableStateOf(prefill?.let { FormatUtils.formatPrice(it.entry, it.symbol) } ?: "") }
     var sl by remember(prefill) { mutableStateOf(prefill?.let { FormatUtils.formatPrice(it.stopLoss, it.symbol) } ?: "") }
     var tp by remember(prefill) { mutableStateOf(prefill?.let { FormatUtils.formatPrice(it.takeProfit, it.symbol) } ?: "") }
@@ -492,13 +557,25 @@ private fun RiskCalculatorTab(
             }
             OutlinedTextField(value = symbol, onValueChange = { symbol = it.uppercase() }, label = { Text("Symbol (e.g. BTCUSDT, EURUSD, GBPJPY)") }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = balance, onValueChange = { balance = it }, label = { Text("Balance ($)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                OutlinedTextField(value = riskPct, onValueChange = { riskPct = it }, label = { Text("Risk (%)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                OutlinedTextField(value = balance, onValueChange = { balance = it; savedDefaults = false }, label = { Text("Balance ($)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                OutlinedTextField(value = riskPct, onValueChange = { riskPct = it; savedDefaults = false }, label = { Text("Risk (%)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
             }
             OutlinedTextField(value = entry, onValueChange = { entry = it }, label = { Text("Entry Price") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = sl, onValueChange = { sl = it }, label = { Text("Stop Loss") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
                 OutlinedTextField(value = tp, onValueChange = { tp = it }, label = { Text("Take Profit (opt)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    val b = balance.toDoubleOrNull() ?: defaultBalance
+                    val r = riskPct.toDoubleOrNull() ?: defaultRiskPct
+                    onSaveRiskDefaults(b, r, defaultMinRr)
+                    savedDefaults = true
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text(if (savedDefaults) "Saved Balance & Risk as Default" else "Save Balance & Risk as App Default")
             }
         }
 
@@ -642,6 +719,53 @@ private fun CloseTradeDialog(
                 val px = exitPrice.toDoubleOrNull() ?: return@Button
                 onConfirmClose(px, exitReason, lessons)
             }) { Text("Close Trade") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun EditOpenTradeDialog(
+    trade: JournalTrade,
+    onDismiss: () -> Unit,
+    onSaveEdit: (sl: Double, tp: Double, size: Double) -> Unit
+) {
+    var slText by remember { mutableStateOf(FormatUtils.formatPrice(trade.stopLoss, trade.symbol)) }
+    var tpText by remember { mutableStateOf(FormatUtils.formatPrice(trade.takeProfit, trade.symbol)) }
+    var sizeText by remember { mutableStateOf(trade.positionSize.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit ${trade.symbol} ${trade.direction}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = slText,
+                    onValueChange = { slText = it },
+                    label = { Text("Stop Loss (SL)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                OutlinedTextField(
+                    value = tpText,
+                    onValueChange = { tpText = it },
+                    label = { Text("Take Profit (TP)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                OutlinedTextField(
+                    value = sizeText,
+                    onValueChange = { sizeText = it },
+                    label = { Text("Lots / Units Size") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val sl = slText.toDoubleOrNull() ?: trade.stopLoss
+                val tp = tpText.toDoubleOrNull() ?: trade.takeProfit
+                val sz = sizeText.toDoubleOrNull() ?: trade.positionSize
+                onSaveEdit(sl, tp, sz)
+            }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

@@ -9,18 +9,40 @@ import com.example.data.model.MarketQuote
 import com.example.data.model.PriceAlert
 import com.example.data.model.SavedAnalysis
 import com.example.data.model.SavedDrawing
+import com.example.core.FormatUtils
 import com.example.domain.engine.JournalAnalytics
 import com.example.domain.engine.PerformanceSummary
+import com.example.domain.engine.TradeLifecycleEngine
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class PriceAlertTriggerEvent(
+    val symbol: String,
+    val title: String,
+    val message: String
+)
+
+data class OpenTradeAlertEvent(
+    val tradeId: String,
+    val symbol: String,
+    val direction: String,
+    val milestoneLabel: String,
+    val livePrice: Double,
+    val entryPrice: Double,
+    val stopLoss: Double,
+    val takeProfit: Double
+)
 
 sealed interface DataUiState<out T> {
     data object Loading : DataUiState<Nothing>
@@ -73,10 +95,17 @@ class UserDataViewModel(
 
     fun clearActionMessage() { _actionMessage.value = null }
 
-    // Track already-triggered alert IDs in memory to prevent duplicate notifications
+    // Track already-triggered alert IDs & open trade milestones in memory to prevent duplicates
     private val triggeredGuard = mutableSetOf<String>()
+    private val openTradeGuard = mutableSetOf<String>()
 
-    fun evaluateAlerts(quotes: Map<String, MarketQuote>) {
+    private val _priceAlertEvents = MutableSharedFlow<PriceAlertTriggerEvent>(extraBufferCapacity = 16)
+    val priceAlertEvents: SharedFlow<PriceAlertTriggerEvent> = _priceAlertEvents.asSharedFlow()
+
+    private val _openTradeEvents = MutableSharedFlow<OpenTradeAlertEvent>(extraBufferCapacity = 16)
+    val openTradeEvents: SharedFlow<OpenTradeAlertEvent> = _openTradeEvents.asSharedFlow()
+
+    fun evaluateAlerts(quotes: Map<String, MarketQuote>, notificationsEnabled: Boolean = true) {
         val alerts = (alertsState.value as? DataUiState.Success)?.data ?: return
         val now = System.currentTimeMillis()
         alerts.filter { it.status == "ACTIVE" && it.id !in triggeredGuard }.forEach { alert ->
@@ -88,6 +117,13 @@ class UserDataViewModel(
             }
             if (hit) {
                 triggeredGuard.add(alert.id)
+                val targetStr = FormatUtils.formatPrice(alert.targetValue, alert.symbol)
+                val pxStr = FormatUtils.formatPrice(px, alert.symbol)
+                val title = "${alert.symbol} Price Alert Triggered"
+                val msg = "${alert.condition.replace("_", " ")} $targetStr hit at $pxStr"
+                if (notificationsEnabled) {
+                    _priceAlertEvents.tryEmit(PriceAlertTriggerEvent(alert.symbol, title, msg))
+                }
                 viewModelScope.launch {
                     repository.updateAlert(
                         alert.id,
@@ -99,9 +135,49 @@ class UserDataViewModel(
                     )
                     repository.addNotification(
                         category = "ALERT",
-                        title = "${alert.symbol} Alert Triggered",
-                        message = "${alert.condition.replace("_", " ")} ${alert.targetValue} hit at $px",
+                        title = title,
+                        message = msg,
                         symbol = alert.symbol
+                    )
+                }
+            }
+        }
+    }
+
+    fun evaluateOpenTrades(quotes: Map<String, MarketQuote>, notificationsEnabled: Boolean = true) {
+        if (!notificationsEnabled) return
+        val trades = (tradesState.value as? DataUiState.Success)?.data ?: return
+        trades.filter { it.status == "OPEN" && it.id.isNotBlank() }.forEach { trade ->
+            val liveStatus = TradeLifecycleEngine.evaluateOpenTrade(trade, quotes)
+            val livePx = liveStatus.livePrice ?: return@forEach
+            val milestone = liveStatus.milestoneLabel ?: return@forEach
+            val milestoneKey = when {
+                milestone.startsWith("TP") -> "TP"
+                milestone.startsWith("SL") -> "SL"
+                milestone.contains("BE safe") -> "BE"
+                else -> milestone
+            }
+            val fp = "${trade.id}_${milestoneKey}_${FormatUtils.formatPrice(trade.stopLoss, trade.symbol)}_${FormatUtils.formatPrice(trade.takeProfit, trade.symbol)}"
+            if (openTradeGuard.add(fp)) {
+                if (openTradeGuard.size > 200) openTradeGuard.clear()
+                _openTradeEvents.tryEmit(
+                    OpenTradeAlertEvent(
+                        tradeId = trade.id,
+                        symbol = trade.symbol,
+                        direction = trade.direction,
+                        milestoneLabel = milestone,
+                        livePrice = livePx,
+                        entryPrice = trade.entryPrice,
+                        stopLoss = trade.stopLoss,
+                        takeProfit = trade.takeProfit
+                    )
+                )
+                viewModelScope.launch {
+                    repository.addNotification(
+                        category = "SIGNAL",
+                        title = "Journal ${trade.symbol} ${trade.direction} · $milestone",
+                        message = "Live: ${FormatUtils.formatPrice(livePx, trade.symbol)} | Entry: ${FormatUtils.formatPrice(trade.entryPrice, trade.symbol)} | SL: ${FormatUtils.formatPrice(trade.stopLoss, trade.symbol)} | TP: ${FormatUtils.formatPrice(trade.takeProfit, trade.symbol)}",
+                        symbol = trade.symbol
                     )
                 }
             }
@@ -181,12 +257,46 @@ class UserDataViewModel(
         }
     }
 
+    fun deleteAnalysis(analysisId: String) {
+        viewModelScope.launch {
+            repository.deleteAnalysis(analysisId)
+                .onSuccess { _actionMessage.value = "Analysis deleted." }
+                .onFailure { _actionMessage.value = "Delete failed: ${it.localizedMessage}" }
+        }
+    }
+
     fun markNotificationRead(id: String) {
         viewModelScope.launch { repository.markNotificationRead(id) }
     }
 
+    fun markAllNotificationsRead() {
+        val unreadIds = (notificationsState.value as? DataUiState.Success)?.data
+            ?.filter { it.unread && it.id.isNotBlank() }
+            ?.map { it.id }
+            .orEmpty()
+        if (unreadIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.markAllNotificationsRead(unreadIds)
+                .onSuccess { _actionMessage.value = "All notifications marked read." }
+                .onFailure { _actionMessage.value = "Update failed: ${it.localizedMessage}" }
+        }
+    }
+
     fun deleteNotification(id: String) {
         viewModelScope.launch { repository.deleteNotification(id) }
+    }
+
+    fun clearReadNotifications() {
+        val readIds = (notificationsState.value as? DataUiState.Success)?.data
+            ?.filter { !it.unread && it.id.isNotBlank() }
+            ?.map { it.id }
+            .orEmpty()
+        if (readIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.clearNotifications(readIds)
+                .onSuccess { _actionMessage.value = "Cleared ${readIds.size} read notifications." }
+                .onFailure { _actionMessage.value = "Clear failed: ${it.localizedMessage}" }
+        }
     }
 
     fun logSignalNotification(symbol: String, title: String, message: String) {

@@ -17,7 +17,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AddAlert
+import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Pause
@@ -74,7 +76,11 @@ import com.example.ui.viewmodel.DataUiState
 import com.example.ui.viewmodel.MarketUiState
 
 @Composable
-fun SessionsScreen(state: MarketUiState, tzId: String) {
+fun SessionsScreen(
+    state: MarketUiState,
+    tzId: String,
+    onPlotSessionLevels: () -> Unit = {}
+) {
     val overlaps = SessionEngine.activeOverlaps(state.sessions)
     val levels = state.sessionLevels
     LazyColumn(
@@ -87,6 +93,19 @@ fun SessionsScreen(state: MarketUiState, tzId: String) {
                 "Global Trading Sessions",
                 "Accurate IANA DST timezones displayed in ${TimeUtils.tzShortLabel(tzId)}"
             )
+        }
+        if (state.fxWeekendClosed) {
+            item {
+                TerminalCard(borderColor = AmberWarn.copy(alpha = 0.5f)) {
+                    StatusPill("FX WEEKEND CLOSED", AmberWarn, AmberContainer)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Forex & Gold markets are closed for the weekend (reopening Sunday 17:00 New York time). Crypto & Deriv Synthetics continue trading 24/7.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            }
         }
         if (overlaps.isNotEmpty()) {
             item {
@@ -125,6 +144,35 @@ fun SessionsScreen(state: MarketUiState, tzId: String) {
             }
         }
         item {
+            SectionHeader("ICT Killzones", "High-probability liquidity & expansion windows in ${TimeUtils.tzShortLabel(tzId)}")
+        }
+        items(state.killzones, key = { "kz_${it.name}" }) { kz ->
+            TerminalCard(borderColor = if (kz.active) CyanInfo.copy(alpha = 0.55f) else ObsidianSurfaceVariant) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(kz.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                        Text(kz.description, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    }
+                    StatusPill(
+                        if (kz.active) "IN KILLZONE" else "WAITING",
+                        if (kz.active) CyanInfo else TextSecondary,
+                        if (kz.active) CyanContainer else ObsidianSurfaceVariant,
+                        showDot = kz.active
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricCell("Start (${TimeUtils.tzShortLabel(tzId)})", TimeUtils.formatTimeOnly(kz.startTimeMs, tzId), Modifier.weight(1f))
+                    MetricCell("End (${TimeUtils.tzShortLabel(tzId)})", TimeUtils.formatTimeOnly(kz.endTimeMs, tzId), Modifier.weight(1f))
+                    MetricCell(kz.transitionLabel, TimeUtils.formatDurationMinutes(kz.minutesUntilTransition), if (kz.active) BullishGreen else CyanInfo, Modifier.weight(1f))
+                }
+            }
+        }
+        item {
             SectionHeader("Session Levels (${state.selectedSymbol})", "Calculated from actual OHLC candle history")
         }
         item {
@@ -140,8 +188,18 @@ fun SessionsScreen(state: MarketUiState, tzId: String) {
                     MetricCell("Asia H/L", "${FormatUtils.formatPrice(levels.asianHigh, state.selectedSymbol)} / ${FormatUtils.formatPrice(levels.asianLow, state.selectedSymbol)}", Modifier.weight(1f))
                     MetricCell("London H/L", "${FormatUtils.formatPrice(levels.londonHigh, state.selectedSymbol)} / ${FormatUtils.formatPrice(levels.londonLow, state.selectedSymbol)}", Modifier.weight(1f))
                 }
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onPlotSessionLevels,
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Outlined.CandlestickChart, contentDescription = null, tint = EmeraldPrimary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Plot Session Levels on ${state.selectedSymbol} Chart")
+                }
             }
         }
+        item { Spacer(Modifier.height(16.dp)) }
     }
 }
 
@@ -312,9 +370,14 @@ fun AlertsAndNotificationsScreen(
     onToggleAlert: (PriceAlert) -> Unit,
     onDeleteAlert: (String) -> Unit,
     onMarkNotifRead: (String) -> Unit,
-    onDeleteNotif: (String) -> Unit
+    onMarkAllNotifRead: () -> Unit = {},
+    onDeleteNotif: (String) -> Unit,
+    onClearReadNotifs: () -> Unit = {}
 ) {
     var showCreate by remember { mutableStateOf(false) }
+    val notifsList = (notificationsState as? DataUiState.Success)?.data.orEmpty()
+    val hasUnread = notifsList.any { it.unread }
+    val hasRead = notifsList.any { !it.unread }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -382,7 +445,28 @@ fun AlertsAndNotificationsScreen(
             }
         }
 
-        item { SectionHeader("Notification Centre", "Triggered alerts & archived events") }
+        item {
+            SectionHeader(
+                title = "Notification Centre",
+                subtitle = "Triggered alerts, trade milestones & archived events",
+                trailing = if (hasUnread || hasRead) {
+                    {
+                        Row {
+                            if (hasUnread) {
+                                IconButton(onClick = onMarkAllNotifRead) {
+                                    Icon(Icons.Outlined.DoneAll, contentDescription = "Mark all notifications read", tint = EmeraldPrimary)
+                                }
+                            }
+                            if (hasRead) {
+                                IconButton(onClick = onClearReadNotifs) {
+                                    Icon(Icons.Outlined.DeleteSweep, contentDescription = "Clear read notifications", tint = BearishRed)
+                                }
+                            }
+                        }
+                    }
+                } else null
+            )
+        }
         when (notificationsState) {
             is DataUiState.Loading -> item { LoadingStateView("Loading notifications...") }
             is DataUiState.Error -> item { ErrorStateView(notificationsState.message) }

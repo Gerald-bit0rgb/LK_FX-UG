@@ -236,8 +236,10 @@ object SupportedInstruments {
         list.filter { inst ->
             inst.provider == ProviderType.BINANCE_PUBLIC ||
                 inst.symbol in setOf(
-                    "V75", "V100", "V75_1S", "BOOM1000", "CRASH1000", "STEP",
-                    "EURUSD", "GBPUSD", "USDJPY", "GBPJPY", "AUDUSD", "EURJPY"
+                    "V75", "V100", "V50", "V75_1S", "V100_1S",
+                    "BOOM1000", "CRASH1000", "BOOM500", "CRASH500", "STEP",
+                    "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "USDCAD",
+                    "EURGBP", "EURJPY", "GBPJPY", "AUDJPY", "XAUUSD"
                 )
         }
 }

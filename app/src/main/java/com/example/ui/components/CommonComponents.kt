@@ -17,6 +17,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
@@ -28,14 +31,18 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,14 +59,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.FormatUtils
 import com.example.core.TradeCopyHelper
 import com.example.data.model.FeedStatus
+import com.example.data.model.JournalTrade
 import com.example.data.model.MarketBias
+import com.example.data.model.MarketQuote
+import com.example.data.model.PriceAlert
 import com.example.data.model.SetupStatus
 import com.example.data.model.TradePlan
+import com.example.domain.engine.TradeLifecycleEngine
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
@@ -477,4 +490,155 @@ fun LoadingStateView(label: String = "Loading live data...") {
         Spacer(Modifier.height(10.dp))
         Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
     }
+}
+
+fun buildJournalTradeFromPlan(
+    symbol: String,
+    plan: TradePlan,
+    balance: Double,
+    riskPercent: Double,
+    quotes: Map<String, MarketQuote>,
+    strategyLabel: String,
+    entryReason: String,
+    signalId: String
+): JournalTrade {
+    val autoSize = TradeLifecycleEngine.calculateRecommendedSize(
+        symbol = symbol,
+        plan = plan,
+        balance = balance,
+        riskPercent = riskPercent,
+        quotes = quotes
+    ) ?: 0.0
+    return JournalTrade(
+        symbol = symbol,
+        direction = if (plan.direction == MarketBias.BULLISH) "LONG" else "SHORT",
+        status = "OPEN",
+        entryPrice = plan.entryMid,
+        stopLoss = plan.stopLoss,
+        takeProfit = plan.takeProfit2,
+        positionSize = autoSize,
+        riskPercent = riskPercent,
+        plannedRr = plan.riskRewardTp2,
+        timeframe = plan.timeframe,
+        strategy = strategyLabel,
+        setupNotes = "TP1: ${FormatUtils.formatPrice(plan.takeProfit1, symbol)} (${FormatUtils.formatRatio(plan.riskRewardTp1)}) | TP2: ${FormatUtils.formatPrice(plan.takeProfit2, symbol)} (${FormatUtils.formatRatio(plan.riskRewardTp2)}) | ${plan.evidence.joinToString("; ")}",
+        entryReason = entryReason,
+        signalId = signalId
+    )
+}
+
+@Composable
+fun QuickPriceAlertDialog(
+    symbol: String,
+    livePrice: Double?,
+    plan: TradePlan?,
+    timeframeCode: String,
+    onDismiss: () -> Unit,
+    onCreate: (PriceAlert) -> Unit
+) {
+    val defaultTarget = plan?.entryMid ?: livePrice ?: 0.0
+    var targetText by remember(symbol, defaultTarget) {
+        mutableStateOf(if (defaultTarget > 0.0) FormatUtils.formatPrice(defaultTarget, symbol) else "")
+    }
+    var condition by remember(symbol, defaultTarget, livePrice) {
+        val cond = if (livePrice != null && defaultTarget > 0.0 && defaultTarget < livePrice) {
+            "CROSS_BELOW"
+        } else "CROSS_ABOVE"
+        mutableStateOf(cond)
+    }
+    var note by remember(symbol, plan) {
+        mutableStateOf(if (plan != null) "${if (plan.direction == MarketBias.BULLISH) "BUY" else "SELL"} setup level" else "")
+    }
+
+    fun selectPreset(price: Double, label: String) {
+        targetText = FormatUtils.formatPrice(price, symbol)
+        if (livePrice != null) {
+            condition = if (price < livePrice) "CROSS_BELOW" else "CROSS_ABOVE"
+        }
+        note = "$symbol $label"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Quick Price Alert · $symbol") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (livePrice != null) {
+                    Text(
+                        "Live Price: ${FormatUtils.formatPrice(livePrice, symbol)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+                if (plan != null) {
+                    Text("Tap a level preset:", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(onClick = { selectPreset(plan.entryMid, "Entry") }, modifier = Modifier.height(48.dp)) {
+                            Text("Entry")
+                        }
+                        OutlinedButton(onClick = { selectPreset(plan.stopLoss, "Stop Loss") }, modifier = Modifier.height(48.dp)) {
+                            Text("SL")
+                        }
+                        OutlinedButton(onClick = { selectPreset(plan.takeProfit1, "TP1") }, modifier = Modifier.height(48.dp)) {
+                            Text("TP1")
+                        }
+                        OutlinedButton(onClick = { selectPreset(plan.takeProfit2, "TP2") }, modifier = Modifier.height(48.dp)) {
+                            Text("TP2")
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = condition == "CROSS_ABOVE",
+                        onClick = { condition = "CROSS_ABOVE" },
+                        label = { Text("Above") },
+                        modifier = Modifier.height(48.dp)
+                    )
+                    FilterChip(
+                        selected = condition == "CROSS_BELOW",
+                        onClick = { condition = "CROSS_BELOW" },
+                        label = { Text("Below") },
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
+                OutlinedTextField(
+                    value = targetText,
+                    onValueChange = { targetText = it },
+                    label = { Text("Target Price") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Note (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val p = targetText.replace(",", "").toDoubleOrNull() ?: return@Button
+                    onCreate(
+                        PriceAlert(
+                            symbol = symbol,
+                            condition = condition,
+                            targetValue = p,
+                            timeframe = timeframeCode,
+                            note = note
+                        )
+                    )
+                }
+            ) { Text("Set Alert") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }

@@ -19,8 +19,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.outlined.AddAlert
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -55,8 +57,10 @@ import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
 import com.example.core.TimeUtils
 import com.example.data.model.AiAnalysisReport
+import com.example.data.model.JournalTrade
 import com.example.data.model.MarketBias
 import com.example.data.model.MtfConfig
+import com.example.data.model.PriceAlert
 import com.example.data.model.SavedAnalysis
 import com.example.data.model.Timeframe
 import com.example.domain.engine.TradeLifecycleEngine
@@ -65,11 +69,13 @@ import com.example.ui.components.CopyablePriceCell
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.MetricCell
+import com.example.ui.components.QuickPriceAlertDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SetupStatusBadge
 import com.example.ui.components.SignalQuickActionRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
+import com.example.ui.components.buildJournalTradeFromPlan
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
@@ -101,6 +107,9 @@ fun AnalysisScreen(
     onRunAi: (compareAll: Boolean) -> Unit,
     onSendChat: (String) -> Unit,
     onArchiveAnalysis: (SavedAnalysis) -> Unit,
+    onAddAlert: (PriceAlert) -> Unit = {},
+    onLogSignalToJournal: (JournalTrade) -> Unit = {},
+    onOpenSavedAnalyses: () -> Unit = {},
     onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit = { _, _, _, _, _ -> }
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -119,8 +128,20 @@ fun AnalysisScreen(
         }
 
         when (selectedTab) {
-            0 -> MtfTab(state, tzId, defaultBalance, defaultRiskPct, onUpdateMtfConfig, onRunMtf, onArchiveAnalysis, onSendToRiskCalc)
-            1 -> AiReportsTab(state, onRunAi, onArchiveAnalysis)
+            0 -> MtfTab(
+                state = state,
+                tzId = tzId,
+                defaultBalance = defaultBalance,
+                defaultRiskPct = defaultRiskPct,
+                onUpdateMtfConfig = onUpdateMtfConfig,
+                onRunMtf = onRunMtf,
+                onArchive = onArchiveAnalysis,
+                onAddAlert = onAddAlert,
+                onLogSignalToJournal = onLogSignalToJournal,
+                onOpenSavedAnalyses = onOpenSavedAnalyses,
+                onSendToRiskCalc = onSendToRiskCalc
+            )
+            1 -> AiReportsTab(state, onRunAi, onArchiveAnalysis, onOpenSavedAnalyses)
             2 -> ChartChatTab(state, onSendChat)
         }
     }
@@ -135,8 +156,12 @@ private fun MtfTab(
     onUpdateMtfConfig: (MtfConfig) -> Unit,
     onRunMtf: () -> Unit,
     onArchive: (SavedAnalysis) -> Unit,
+    onAddAlert: (PriceAlert) -> Unit,
+    onLogSignalToJournal: (JournalTrade) -> Unit,
+    onOpenSavedAnalyses: () -> Unit,
     onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit
 ) {
+    var showAlertDialog by remember { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -158,15 +183,23 @@ private fun MtfTab(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = onRunMtf,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("run_mtf_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald)
-                ) {
-                    Text("Run Deterministic Analysis")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onRunMtf,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("run_mtf_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald)
+                    ) {
+                        Text("Run Deterministic Analysis", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSavedAnalyses,
+                        modifier = Modifier.height(48.dp).testTag("open_saved_analyses_button")
+                    ) {
+                        Icon(Icons.Outlined.Bookmarks, contentDescription = "View saved analyses", tint = VioletAi)
+                    }
                 }
             }
         }
@@ -251,6 +284,34 @@ private fun MtfTab(
                                     onSendToRiskCalc(state.selectedSymbol, plan.direction, plan.entryMid, plan.stopLoss, plan.takeProfit2)
                                 }
                             )
+                            Spacer(Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onLogSignalToJournal(
+                                            buildJournalTradeFromPlan(
+                                                symbol = state.selectedSymbol,
+                                                plan = plan,
+                                                balance = defaultBalance,
+                                                riskPercent = defaultRiskPct,
+                                                quotes = state.quotes,
+                                                strategyLabel = "LK_FX MTF ${mtf.config.directionTf.code}/${mtf.config.middleTf.code}/${mtf.config.entryTf.code}",
+                                                entryReason = mtf.directionAnalysis.summaryExplanation,
+                                                signalId = "${state.selectedSymbol}_${mtf.generatedAtMs}"
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("analysis_log_journal")
+                                ) {
+                                    Text("Log to Journal", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { showAlertDialog = true },
+                                    modifier = Modifier.height(48.dp).testTag("analysis_set_alert")
+                                ) {
+                                    Icon(Icons.Outlined.AddAlert, contentDescription = "Set price alert", tint = GoldAccent)
+                                }
+                            }
                             Spacer(Modifier.height(8.dp))
                             OutlinedButton(
                                 onClick = {
@@ -361,13 +422,28 @@ private fun MtfTab(
         }
         item { Spacer(Modifier.height(16.dp)) }
     }
+
+    if (showAlertDialog) {
+        QuickPriceAlertDialog(
+            symbol = state.selectedSymbol,
+            livePrice = state.selectedQuote?.price,
+            plan = state.mtfResult?.tradePlan,
+            timeframeCode = state.mtfConfig.entryTf.code,
+            onDismiss = { showAlertDialog = false },
+            onCreate = {
+                onAddAlert(it)
+                showAlertDialog = false
+            }
+        )
+    }
 }
 
 @Composable
 private fun AiReportsTab(
     state: MarketUiState,
     onRunAi: (compareAll: Boolean) -> Unit,
-    onArchive: (SavedAnalysis) -> Unit
+    onArchive: (SavedAnalysis) -> Unit,
+    onOpenSavedAnalyses: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -406,6 +482,15 @@ private fun AiReportsTab(
                         Spacer(Modifier.width(6.dp))
                         Text("Compare All", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenSavedAnalyses,
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Outlined.Bookmarks, contentDescription = null, tint = VioletAi, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("View Archived AI Reports & Snapshots")
                 }
             }
         }

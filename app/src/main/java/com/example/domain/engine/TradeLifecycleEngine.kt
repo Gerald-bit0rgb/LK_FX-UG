@@ -112,6 +112,29 @@ object TradeLifecycleEngine {
         }
     }
 
+    fun calculateRecommendedSize(
+        symbol: String,
+        plan: TradePlan,
+        balance: Double,
+        riskPercent: Double,
+        quotes: Map<String, MarketQuote>
+    ): Double? {
+        val inst = SupportedInstruments.bySymbol(symbol)
+        val rate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes) ?: return null
+        val riskAmt = balance * (riskPercent / 100.0)
+        val stopDist = kotlin.math.abs(plan.entryMid - plan.stopLoss)
+        if (riskAmt <= 0.0 || stopDist <= 0.0) return null
+        val contract = inst.contractSize ?: 1.0
+        val units = riskAmt / (stopDist * rate)
+        val rawSize = if (contract >= 1000.0) units / contract else units
+        if (rawSize <= 0.0 || rawSize.isNaN() || rawSize.isInfinite()) return null
+        return if (contract >= 1000.0) {
+            kotlin.math.round(rawSize.coerceAtLeast(0.01) * 100.0) / 100.0
+        } else {
+            kotlin.math.round(rawSize * 1000.0) / 1000.0
+        }
+    }
+
     fun formatLotBadge(
         symbol: String,
         plan: TradePlan,
@@ -120,22 +143,15 @@ object TradeLifecycleEngine {
         quotes: Map<String, MarketQuote>
     ): String? {
         val inst = SupportedInstruments.bySymbol(symbol)
-        val rate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes) ?: return null
-        val riskAmt = balance * (riskPercent / 100.0)
-        val stopDist = kotlin.math.abs(plan.entryMid - plan.stopLoss)
-        if (riskAmt <= 0.0 || stopDist <= 0.0) return null
         val contract = inst.contractSize ?: 1.0
-        val units = riskAmt / (stopDist * rate)
-        val lots = units / contract
-        if (lots <= 0.0 || lots.isNaN() || lots.isInfinite()) return null
+        val sizeVal = calculateRecommendedSize(symbol, plan, balance, riskPercent, quotes) ?: return null
         val label = if (contract >= 1000.0) "lots" else "units"
         val formatted = if (contract >= 1000.0) {
-            String.format(java.util.Locale.US, "%.2f", lots.coerceAtLeast(0.01))
+            String.format(java.util.Locale.US, "%.2f", sizeVal)
+        } else if (sizeVal >= 10.0) {
+            String.format(java.util.Locale.US, "%.2f", sizeVal)
         } else {
-            FormatUtils.formatPrice(units, symbol).let {
-                if (units >= 10.0) String.format(java.util.Locale.US, "%.2f", units)
-                else String.format(java.util.Locale.US, "%.3f", units)
-            }
+            String.format(java.util.Locale.US, "%.3f", sizeVal)
         }
         return "$formatted $label"
     }

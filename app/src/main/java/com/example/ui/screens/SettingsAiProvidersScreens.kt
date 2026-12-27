@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -172,6 +174,7 @@ fun SettingsProfileScreen(
     isGuest: Boolean = false,
     prefs: AppPreferences,
     onTimezoneChange: (String) -> Unit,
+    onRiskDefaultsChange: (balance: Double, riskPct: Double, minRr: Double) -> Unit = { _, _, _ -> },
     onSmcConfigChange: (extBars: Int, intBars: Int, method: BreakMethod) -> Unit,
     onNotificationsToggle: (Boolean) -> Unit,
     onSignOut: () -> Unit,
@@ -231,6 +234,63 @@ fun SettingsProfileScreen(
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     )
                     Spacer(Modifier.height(4.dp))
+                }
+            }
+        }
+
+        item {
+            var balanceText by remember(prefs.accountBalance) { mutableStateOf(prefs.accountBalance.toInt().toString()) }
+            var riskText by remember(prefs.riskPercent) { mutableStateOf(prefs.riskPercent.toString()) }
+            var minRrText by remember(prefs.minRiskReward) { mutableStateOf(prefs.minRiskReward.toString()) }
+            var savedConfirm by remember { mutableStateOf(false) }
+
+            TerminalCard {
+                Text("Account & Risk Defaults", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Drives auto lot-size badges across Charts, Scanner, Analysis & Journal.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = balanceText,
+                        onValueChange = { balanceText = it; savedConfirm = false },
+                        label = { Text("Balance ($)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1.2f).testTag("settings_balance_input")
+                    )
+                    OutlinedTextField(
+                        value = riskText,
+                        onValueChange = { riskText = it; savedConfirm = false },
+                        label = { Text("Risk (%)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(0.9f).testTag("settings_risk_input")
+                    )
+                    OutlinedTextField(
+                        value = minRrText,
+                        onValueChange = { minRrText = it; savedConfirm = false },
+                        label = { Text("Min R:R") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(0.9f).testTag("settings_min_rr_input")
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        val b = balanceText.toDoubleOrNull() ?: prefs.accountBalance
+                        val r = riskText.toDoubleOrNull() ?: prefs.riskPercent
+                        val rr = minRrText.toDoubleOrNull() ?: prefs.minRiskReward
+                        onRiskDefaultsChange(b, r, rr)
+                        savedConfirm = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_risk_defaults_button")
+                ) {
+                    Text(if (savedConfirm) "Saved Risk Defaults" else "Save Risk Defaults")
                 }
             }
         }

@@ -35,6 +35,8 @@ import com.example.data.model.SessionLevelSet
 import com.example.data.model.SmcAnalysisResult
 import com.example.data.model.StructureEventType
 import com.example.data.model.StructureTier
+import com.example.data.model.SwingPoint
+import com.example.data.model.SwingType
 import com.example.data.model.TradePlan
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
@@ -77,11 +79,12 @@ fun InteractiveCandlestickChart(
     tzId: String = TimeUtils.DEFAULT_TIMEZONE_ID,
     isDailyOrHigher: Boolean = false,
     bidPrice: Double? = null,
-    magnetSnap: Boolean = false
+    magnetSnap: Boolean = false,
+    resetSignal: Int = 0
 ) {
-    var visibleCount by remember(symbol, candles.size > 0) { mutableFloatStateOf(72f) }
-    var scrollOffset by remember(symbol) { mutableFloatStateOf(0f) }
-    var crosshairIndex by remember { mutableStateOf<Int?>(null) }
+    var visibleCount by remember(symbol, resetSignal, candles.size > 0) { mutableFloatStateOf(72f) }
+    var scrollOffset by remember(symbol, resetSignal) { mutableFloatStateOf(0f) }
+    var crosshairIndex by remember(symbol, resetSignal) { mutableStateOf<Int?>(null) }
     var pendingAnchor by remember { mutableStateOf<Pair<Double, Long>?>(null) }
 
     val fibLevels = listOf(0.0, 0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 1.0)
@@ -249,9 +252,12 @@ fun InteractiveCandlestickChart(
                     val yBot = priceToY(fvg.lower).coerceIn(topPad, topPad + chartH)
                     if (yBot - yTop < 2f) return@forEach
                     val c = if (fvg.direction == MarketBias.BULLISH) ChartFvgBull else ChartFvgBear
-                    val alpha = if (fvg.mitigation == MitigationStatus.PARTIAL) 0.09f else 0.16f
+                    val alpha = if (fvg.mitigation == MitigationStatus.PARTIAL) 0.12f else 0.22f
                     drawRect(c.copy(alpha = alpha), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(12f), yBot - yTop))
-                    drawRect(c.copy(alpha = 0.45f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(12f), yBot - yTop), style = Stroke(1f))
+                    drawRect(c.copy(alpha = 0.55f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(12f), yBot - yTop), style = Stroke(1f))
+                    labelPaint.color = c.toArgb()
+                    drawContext.canvas.nativeCanvas.drawText("FVG (${fvg.mitigation.label})", x1 + 6f, yTop - 4f, labelPaint)
+                    labelPaint.color = TextSecondary.toArgb()
                 }
             }
 
@@ -263,11 +269,29 @@ fun InteractiveCandlestickChart(
                     val yTop = priceToY(ob.upper).coerceIn(topPad, topPad + chartH)
                     val yBot = priceToY(ob.lower).coerceIn(topPad, topPad + chartH)
                     val c = if (ob.direction == MarketBias.BULLISH) CyanInfo else VioletAi
-                    drawRect(c.copy(alpha = 0.14f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(16f), (yBot - yTop).coerceAtLeast(4f)))
-                    drawLine(c.copy(alpha = 0.7f), Offset(x1, yTop), Offset(chartW, yTop), strokeWidth = 1.2f)
-                    labelPaint.color = if (ob.direction == MarketBias.BULLISH) android.graphics.Color.parseColor("#38BDF8") else android.graphics.Color.parseColor("#A78BFA")
-                    drawContext.canvas.nativeCanvas.drawText("OB", x1 + 6f, yTop + 20f, labelPaint)
-                    labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
+                    drawRect(c.copy(alpha = 0.18f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(16f), (yBot - yTop).coerceAtLeast(6f)))
+                    drawRect(c.copy(alpha = 0.65f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(16f), (yBot - yTop).coerceAtLeast(6f)), style = Stroke(1.2f))
+                    labelPaint.color = c.toArgb()
+                    drawContext.canvas.nativeCanvas.drawText("OB (${ob.direction.label})", x1 + 6f, yTop + 18f, labelPaint)
+                    labelPaint.color = TextSecondary.toArgb()
+                }
+            }
+
+            // Swing Structure Labels (HH, HL, LH, LL) on confirmed swing points
+            if (overlays.showStructure && smc != null) {
+                val allSwings = smc.externalSwings.filter { it.confirmed }
+                allSwings.forEach { sw ->
+                    val x = absIdxToX(sw.index)
+                    val y = priceToY(sw.price)
+                    if (x in 0f..chartW && y in topPad..(topPad + chartH)) {
+                        val lbl = sw.label?.short ?: if (sw.type == SwingType.HIGH) "H" else "L"
+                        val col = if (sw.type == SwingType.HIGH) BullishGreen else BearishRed
+                        drawCircle(col, radius = 4f, center = Offset(x, y))
+                        labelPaint.color = col.toArgb()
+                        val textY = if (sw.type == SwingType.HIGH) y - 10f else y + 22f
+                        drawContext.canvas.nativeCanvas.drawText(lbl, x - 12f, textY, labelPaint)
+                        labelPaint.color = TextSecondary.toArgb()
+                    }
                 }
             }
 
@@ -409,8 +433,22 @@ fun InteractiveCandlestickChart(
                 }
             }
 
-            // Active Signal Levels (Entry, SL, TP1, TP2)
+            // Active Signal Levels (Entry, SL, TP1, TP2) + Shaded R:R Zone
             activeTradePlan?.let { plan ->
+                val yEntry = priceToY(plan.entryMid).coerceIn(topPad, topPad + chartH)
+                val ySl = priceToY(plan.stopLoss).coerceIn(topPad, topPad + chartH)
+                val yTp2 = priceToY(plan.takeProfit2).coerceIn(topPad, topPad + chartH)
+                val riskTop = minOf(yEntry, ySl)
+                val riskH = (maxOf(yEntry, ySl) - riskTop)
+                if (riskH > 2f) {
+                    drawRect(ChartSignalSl.copy(alpha = 0.08f), Offset(0f, riskTop), Size(chartW, riskH))
+                }
+                val rewardTop = minOf(yEntry, yTp2)
+                val rewardH = (maxOf(yEntry, yTp2) - rewardTop)
+                if (rewardH > 2f) {
+                    drawRect(ChartSignalTp2.copy(alpha = 0.07f), Offset(0f, rewardTop), Size(chartW, rewardH))
+                }
+
                 val sidePrefix = if (plan.direction == MarketBias.BULLISH) "BUY" else "SELL"
                 val signalLevels = listOf(
                     Triple("$sidePrefix ENTRY", plan.entryMid, GoldAccent to GoldAccent.toArgb()),
