@@ -188,7 +188,7 @@ object SupportedInstruments {
         Instrument("NZDUSD", "Kiwi / US Dollar", AssetClass.FOREX, ProviderType.FRANKFURTER_ECB, "NZD/USD", dailyOnly, "ECB daily reference close (no intraday ticks)", 100_000.0, "USD"),
         // Twelve Data (requires TWELVE_DATA_API_KEY via Secrets panel or GitHub Actions secret)
         Instrument("XAUUSD", "Spot Gold / USD", AssetClass.METALS, ProviderType.TWELVE_DATA, "XAU/USD", allTf, "Spot Gold via Twelve Data (requires TWELVE_DATA_API_KEY)", 100.0, "USD"),
-        Instrument("XAGUSD", "Spot Silver / USD", AssetClass.METALS, ProviderType.TWELVE_DATA, "XAG/USD", allTf, "Spot Silver via Twelve Data (requires TWELVE_DATA_API_KEY)", 5_000.0, "USD"),
+        Instrument("SLV", "Silver ETF (XAGUSD)", AssetClass.METALS, ProviderType.TWELVE_DATA, "SLV", allTf, "Free-tier iShares Silver Trust ETF proxy (not spot XAG/USD oz price)", 1.0, "USD"),
         Instrument("QQQ", "Nasdaq 100 ETF (NAS100)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "QQQ", allTf, "Free-tier ETF proxy for Nasdaq 100 (not futures points)", 1.0, "USD"),
         Instrument("DIA", "Dow 30 ETF (US30)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "DIA", allTf, "Free-tier ETF proxy for Dow Jones 30 (not futures points)", 1.0, "USD"),
         Instrument("SPY", "S&P 500 ETF (SPX500)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "SPY", allTf, "Free-tier ETF proxy for S&P 500 (not futures points)", 1.0, "USD")

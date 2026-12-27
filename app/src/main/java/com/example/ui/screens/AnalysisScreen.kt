@@ -354,11 +354,14 @@ private fun AiReportsTab(
         if (state.aiError != null) {
             item { ErrorStateView(state.aiError, onRetry = { onRunAi(false) }) }
         }
+        val showResultErrorsInline = !(state.aiError != null && state.aiResults.size == 1 && !state.aiResults.first().success)
         items(state.aiResults) { run ->
             if (!run.success || run.report == null) {
-                TerminalCard(borderColor = BearishRed.copy(alpha = 0.4f)) {
-                    Text("${run.slot.displayName} — Error", style = MaterialTheme.typography.titleSmall, color = BearishRed)
-                    Text(run.error ?: "Provider failed.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                if (showResultErrorsInline) {
+                    TerminalCard(borderColor = BearishRed.copy(alpha = 0.4f)) {
+                        Text("${run.slot.displayName} — Error", style = MaterialTheme.typography.titleSmall, color = BearishRed)
+                        Text(run.error ?: "Provider failed.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
                 }
             } else {
                 AiReportCard(run.report) {
@@ -447,12 +450,12 @@ private fun ChartChatTab(
     onSendChat: (String) -> Unit
 ) {
     var input by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text(
             "Grounded in ${state.selectedSymbol} (${state.selectedTimeframe.code}) live engine evidence.",
             style = MaterialTheme.typography.labelSmall,
             color = TextTertiary,
-            modifier = Modifier.padding(bottom = 8.dp)
+            modifier = Modifier.padding(bottom = 10.dp)
         )
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),

@@ -103,7 +103,7 @@ class MarketDataService {
         val datetime = obj.optString("datetime", "")
         val marketOpen = obj.optBoolean("is_market_open", true)
         val note = buildString {
-            append(if (inst.assetClass == com.example.data.model.AssetClass.INDICES) "${inst.providerSymbol} ETF proxy" else inst.providerSymbol)
+            append(if (inst.assetClass == com.example.data.model.AssetClass.INDICES || inst.providerSymbol == "SLV") "${inst.providerSymbol} ETF proxy" else inst.providerSymbol)
             if (!marketOpen) append(" · Market closed")
             if (datetime.isNotBlank()) append(" · $datetime")
         }
