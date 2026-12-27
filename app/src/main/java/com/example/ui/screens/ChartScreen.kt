@@ -16,12 +16,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -32,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,12 +47,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
 import com.example.core.TimeUtils
+import com.example.core.TradeCopyHelper
 import com.example.data.local.ChartOverlaySettings
 import com.example.data.model.Candle
 import com.example.data.model.DrawingType
@@ -53,13 +65,16 @@ import com.example.data.model.MarketBias
 import com.example.data.model.SavedDrawing
 import com.example.data.model.SupportedInstruments
 import com.example.data.model.Timeframe
+import com.example.domain.engine.TradeLifecycleEngine
 import com.example.ui.components.BiasBadge
+import com.example.ui.components.CopyablePriceCell
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.FeedStatusBadge
 import com.example.ui.components.InteractiveCandlestickChart
 import com.example.ui.components.LoadingStateView
-import com.example.ui.components.MetricCell
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
 import com.example.ui.theme.BearishRedMuted
 import com.example.ui.theme.BullishGreen
@@ -83,21 +98,34 @@ fun ChartScreen(
     overlays: ChartOverlaySettings,
     savedDrawings: List<SavedDrawing>,
     watchlistSymbols: Set<String> = emptySet(),
+    defaultBalance: Double = 10_000.0,
+    defaultRiskPct: Double = 1.0,
     onSelectSymbol: (String) -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
     onRefresh: () -> Unit,
     onUpdateOverlays: (ChartOverlaySettings) -> Unit,
     onSaveDrawing: (SavedDrawing) -> Unit,
     onDeleteDrawing: (String) -> Unit,
-    onToggleWatchlist: (String) -> Unit = {}
+    onToggleWatchlist: (String) -> Unit = {},
+    onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit = { _, _, _, _, _ -> }
 ) {
     var symbolMenuOpen by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
+    var drawingsDialogOpen by remember { mutableStateOf(false) }
+    var magnetEnabled by remember { mutableStateOf(true) }
     var activeTool by remember { mutableStateOf<DrawingType?>(null) }
     var hoveredCandle by remember { mutableStateOf<Candle?>(null) }
     val isWatched = state.selectedSymbol in watchlistSymbols
     val mtfMatch = state.mtfResult?.takeIf { it.symbol.equals(state.selectedSymbol, ignoreCase = true) }
     val activePlan = mtfMatch?.tradePlan ?: state.chartSignalPlan
+    val lotBadge = remember(activePlan, state.selectedSymbol, defaultBalance, defaultRiskPct, state.quotes) {
+        activePlan?.let {
+            TradeLifecycleEngine.formatLotBadge(state.selectedSymbol, it, defaultBalance, defaultRiskPct, state.quotes)
+        }
+    }
+    val newsWarning = remember(state.selectedSymbol, state.calendarEvents) {
+        TradeLifecycleEngine.findUpcomingNewsWarning(state.selectedSymbol, state.calendarEvents)
+    }
     val signalBadgeText = when {
         mtfMatch?.tradePlan != null -> "MTF ${mtfMatch.status.label.uppercase()}"
         state.chartSignalPlan != null -> "CHART ${state.selectedTimeframe.code}"
@@ -166,11 +194,10 @@ fun ChartScreen(
                     }
                     DropdownMenu(expanded = layersOpen, onDismissRequest = { layersOpen = false }) {
                         OverlayToggleItem("Volume", overlays.showVolume) { onUpdateOverlays(overlays.copy(showVolume = it)) }
-                        OverlayToggleItem("Swings (HH/HL/LH/LL)", overlays.showSwings) { onUpdateOverlays(overlays.copy(showSwings = it)) }
                         OverlayToggleItem("Structure (BOS/CHOCH/MSS)", overlays.showStructure) { onUpdateOverlays(overlays.copy(showStructure = it)) }
                         OverlayToggleItem("Fair Value Gaps", overlays.showFvg) { onUpdateOverlays(overlays.copy(showFvg = it)) }
                         OverlayToggleItem("Order Blocks", overlays.showOrderBlocks) { onUpdateOverlays(overlays.copy(showOrderBlocks = it)) }
-                        OverlayToggleItem("Liquidity (BSL/SSL)", overlays.showLiquidity) { onUpdateOverlays(overlays.copy(showLiquidity = it)) }
+                        OverlayToggleItem("Equal Highs/Lows (EQH/EQL)", overlays.showLiquidity) { onUpdateOverlays(overlays.copy(showLiquidity = it)) }
                         OverlayToggleItem("Premium / Discount", overlays.showPremiumDiscount) { onUpdateOverlays(overlays.copy(showPremiumDiscount = it)) }
                         OverlayToggleItem("Session H/L & PDH/PDL", overlays.showSessionLevels) { onUpdateOverlays(overlays.copy(showSessionLevels = it)) }
                     }
@@ -217,14 +244,17 @@ fun ChartScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val c = hoveredCandle ?: state.candles.lastOrNull()
+            val spreadText = state.selectedQuote?.spread?.takeIf { it > 0.0 }?.let {
+                " · Sp:${FormatUtils.formatPrice(it, state.selectedSymbol)}"
+            }.orEmpty()
             if (c != null) {
                 Text(
-                    text = "O:${FormatUtils.formatPrice(c.open, state.selectedSymbol)} H:${FormatUtils.formatPrice(c.high, state.selectedSymbol)} L:${FormatUtils.formatPrice(c.low, state.selectedSymbol)} C:${FormatUtils.formatPrice(c.close, state.selectedSymbol)}",
+                    text = "O:${FormatUtils.formatPrice(c.open, state.selectedSymbol)} H:${FormatUtils.formatPrice(c.high, state.selectedSymbol)} L:${FormatUtils.formatPrice(c.low, state.selectedSymbol)} C:${FormatUtils.formatPrice(c.close, state.selectedSymbol)}$spreadText",
                     style = MonoPriceSmall,
                     color = TextSecondary,
                     maxLines = 1,
                     softWrap = false,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
             } else {
@@ -234,8 +264,10 @@ fun ChartScreen(
             state.smcResult?.let { BiasBadge(it.bias) }
         }
 
-        // Visible Chart-Grounded BUY / SELL Signal Strip
+        // Visible Chart-Grounded BUY / SELL Signal Strip (1-tap copy on every level)
         if (activePlan != null) {
+            val context = LocalContext.current
+            val haptic = LocalHapticFeedback.current
             val isBuy = activePlan.direction == MarketBias.BULLISH
             val accent = if (isBuy) BullishGreen else BearishRed
             val bg = if (isBuy) BullishGreenMuted else BearishRedMuted
@@ -244,7 +276,7 @@ fun ChartScreen(
                     .fillMaxWidth()
                     .background(ObsidianSurface)
                     .border(1.dp, accent.copy(alpha = 0.45f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
                     .testTag("chart_signal_banner")
             ) {
                 Row(
@@ -252,7 +284,7 @@ fun ChartScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusPill(
                             text = if (isBuy) "BUY SIGNAL" else "SELL SIGNAL",
                             color = accent,
@@ -266,19 +298,92 @@ fun ChartScreen(
                                 backgroundColor = ObsidianSurfaceVariant
                             )
                         }
+                        Text(
+                            text = "R:R ${FormatUtils.formatRatio(activePlan.riskRewardTp2)}",
+                            style = MonoPriceSmall.copy(fontWeight = FontWeight.Bold),
+                            color = accent
+                        )
                     }
-                    Text(
-                        text = "R:R ${FormatUtils.formatRatio(activePlan.riskRewardTp2)}",
-                        style = MonoPriceSmall.copy(fontWeight = FontWeight.Bold),
-                        color = accent
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                onSendToRiskCalc(
+                                    state.selectedSymbol,
+                                    activePlan.direction,
+                                    activePlan.entryMid,
+                                    activePlan.stopLoss,
+                                    activePlan.takeProfit2
+                                )
+                            },
+                            modifier = Modifier.testTag("chart_send_risk_calc")
+                        ) {
+                            Icon(
+                                Icons.Outlined.Calculate,
+                                contentDescription = "Calculate lot size",
+                                tint = GoldAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                TradeCopyHelper.copyFullSignal(context, state.selectedSymbol, activePlan)
+                            },
+                            modifier = Modifier.testTag("chart_copy_full_signal")
+                        ) {
+                            Icon(
+                                Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy full signal",
+                                tint = CyanInfo,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { TradeCopyHelper.openMetaTrader5(context) },
+                            modifier = Modifier.testTag("chart_open_mt5")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = "Open MetaTrader 5",
+                                tint = EmeraldPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricCell("Entry", FormatUtils.formatPrice(activePlan.entryMid, state.selectedSymbol), GoldAccent, Modifier.weight(1f))
-                    MetricCell("SL", FormatUtils.formatPrice(activePlan.stopLoss, state.selectedSymbol), BearishRed, Modifier.weight(1f))
-                    MetricCell("TP1", FormatUtils.formatPrice(activePlan.takeProfit1, state.selectedSymbol), CyanInfo, Modifier.weight(1f))
-                    MetricCell("TP2", FormatUtils.formatPrice(activePlan.takeProfit2, state.selectedSymbol), BullishGreen, Modifier.weight(1f))
+                if (lotBadge != null || activePlan.spreadWarning != null || newsWarning != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (lotBadge != null) {
+                            StatusPill(
+                                text = "Size: $lotBadge (${defaultRiskPct}%)",
+                                color = EmeraldPrimary,
+                                backgroundColor = EmeraldContainer
+                            )
+                        }
+                        val warnMsg = newsWarning ?: activePlan.spreadWarning
+                        if (warnMsg != null) {
+                            Text(
+                                text = warnMsg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberWarn,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CopyablePriceCell("Entry", FormatUtils.formatPrice(activePlan.entryMid, state.selectedSymbol), GoldAccent, Modifier.weight(1f), tag = "copy_chart_entry")
+                    CopyablePriceCell("SL", FormatUtils.formatPrice(activePlan.stopLoss, state.selectedSymbol), BearishRed, Modifier.weight(1f), tag = "copy_chart_sl")
+                    CopyablePriceCell("TP1", FormatUtils.formatPrice(activePlan.takeProfit1, state.selectedSymbol), CyanInfo, Modifier.weight(1f), tag = "copy_chart_tp1")
+                    CopyablePriceCell("TP2", FormatUtils.formatPrice(activePlan.takeProfit2, state.selectedSymbol), BullishGreen, Modifier.weight(1f), tag = "copy_chart_tp2")
                 }
             }
         } else if (state.smcResult != null && !state.candlesLoading) {
@@ -334,7 +439,7 @@ fun ChartScreen(
                                 colorHex = when (type) {
                                     DrawingType.HORIZONTAL_LINE -> 0xFF38BDF8
                                     DrawingType.TRENDLINE -> 0xFFF2C94C
-                                    DrawingType.RECTANGLE -> 0xFF00E59B
+                                    DrawingType.RECTANGLE -> 0xFF818CF8
                                     DrawingType.FIBONACCI -> 0xFFF59E0B
                                 },
                                 label = "${type.label} ${FormatUtils.formatPrice(p1, state.selectedSymbol)}"
@@ -344,6 +449,10 @@ fun ChartScreen(
                     },
                     onCrosshairCandle = { hoveredCandle = it },
                     activeTradePlan = activePlan,
+                    tzId = tzId,
+                    isDailyOrHigher = state.selectedTimeframe in setOf(Timeframe.D1, Timeframe.W1),
+                    bidPrice = state.selectedQuote?.bid,
+                    magnetSnap = magnetEnabled,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -360,9 +469,9 @@ fun ChartScreen(
             if (activeTool != null) {
                 Text(
                     text = if (activeTool == DrawingType.HORIZONTAL_LINE) {
-                        "Tap chart to place horizontal line (auto-saved to cloud)."
+                        "Tap chart to place horizontal line${if (magnetEnabled) " (OHLC Magnet ON)" else ""}."
                     } else {
-                        "Tap 2 points on chart to draw ${activeTool!!.label}."
+                        "Tap 2 points on chart to draw ${activeTool!!.label}${if (magnetEnabled) " (OHLC Magnet ON)" else ""}."
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = GoldAccent,
@@ -376,6 +485,12 @@ fun ChartScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                FilterChip(
+                    selected = magnetEnabled,
+                    onClick = { magnetEnabled = !magnetEnabled },
+                    label = { Text("Magnet") },
+                    modifier = Modifier.height(48.dp)
+                )
                 DrawingType.entries.forEach { tool ->
                     val selected = activeTool == tool
                     FilterChip(
@@ -386,13 +501,12 @@ fun ChartScreen(
                     )
                 }
                 if (symbolDrawings.isNotEmpty()) {
-                    IconButton(
-                        onClick = { symbolDrawings.lastOrNull()?.let { onDeleteDrawing(it.id) } },
-                        modifier = Modifier.testTag("chart_delete_last_drawing")
+                    TextButton(
+                        onClick = { drawingsDialogOpen = true },
+                        modifier = Modifier.height(48.dp).testTag("chart_manage_drawings")
                     ) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete latest drawing", tint = TextSecondary)
+                        Text("Drawings (${symbolDrawings.size})", color = CyanInfo)
                     }
-                    Text("${symbolDrawings.size} saved", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
                 }
             }
             Text(
@@ -401,6 +515,44 @@ fun ChartScreen(
                 color = TextTertiary
             )
         }
+    }
+
+    if (drawingsDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { drawingsDialogOpen = false },
+            title = { Text("Saved Drawings (${state.selectedSymbol})") },
+            text = {
+                if (symbolDrawings.isEmpty()) {
+                    Text("No saved drawings for ${state.selectedSymbol} ${state.selectedTimeframe.code}.")
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                        items(symbolDrawings, key = { it.id }) { d ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(d.label.ifBlank { d.drawingType }, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
+                                    Text(
+                                        "P1: ${FormatUtils.formatPrice(d.price1, state.selectedSymbol)}" +
+                                            (d.price2?.let { " → P2: ${FormatUtils.formatPrice(it, state.selectedSymbol)}" } ?: ""),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextTertiary
+                                    )
+                                }
+                                IconButton(onClick = { onDeleteDrawing(d.id) }) {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete drawing", tint = BearishRed)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { drawingsDialogOpen = false }) { Text("Done") }
+            }
+        )
     }
 }
 

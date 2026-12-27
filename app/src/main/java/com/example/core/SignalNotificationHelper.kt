@@ -137,4 +137,53 @@ object SignalNotificationHelper {
             )
         }
     }
+
+    fun notifyLifecycleEvent(
+        context: Context,
+        symbol: String,
+        milestoneLabel: String,
+        livePrice: Double,
+        plan: TradePlan
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannel(context)
+
+        val isBuy = plan.direction == MarketBias.BULLISH
+        val side = if (isBuy) "BUY" else "SELL"
+        val liveStr = FormatUtils.formatPrice(livePrice, symbol)
+        val entryStr = FormatUtils.formatPrice(plan.entryMid, symbol)
+        val slStr = FormatUtils.formatPrice(plan.stopLoss, symbol)
+        val tp1Str = FormatUtils.formatPrice(plan.takeProfit1, symbol)
+        val tp2Str = FormatUtils.formatPrice(plan.takeProfit2, symbol)
+
+        val title = "$symbol $side · $milestoneLabel"
+        val message = "Live: $liveStr | Entry: $entryStr | SL: $slStr | TP1: $tp1Str | TP2: $tp2Str"
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            ("life_$symbol").hashCode(),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(
+                ("life_${symbol}_${milestoneLabel.hashCode()}").hashCode(),
+                notification
+            )
+        }
+    }
 }

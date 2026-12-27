@@ -49,7 +49,9 @@ data class TradePlan(
     val invalidationLevel: Double,
     val timeframe: String,
     val evidence: List<String>,
-    val invalidationReason: String
+    val invalidationReason: String,
+    val atrBuffer: Double = 0.0,
+    val spreadWarning: String? = null
 )
 
 data class MtfAnalysisResult(

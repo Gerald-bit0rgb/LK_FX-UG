@@ -2,6 +2,7 @@ package com.example.domain.engine
 
 import com.example.data.model.JournalTrade
 import com.example.data.model.MarketBias
+import com.example.data.model.MarketQuote
 import com.example.data.model.PositionSizeResult
 import com.example.data.model.RiskConfig
 import kotlin.math.abs
@@ -152,10 +153,28 @@ object JournalAnalytics {
         )
     }
 
-    fun calculatePnl(direction: String, entry: Double, exit: Double, size: Double, contractSize: Double): Double? {
-        if (entry <= 0 || exit <= 0 || size <= 0 || contractSize <= 0) return null
+    fun convertQuoteToUsdRate(quoteCurrency: String, quotes: Map<String, MarketQuote>): Double? {
+        return when (val q = quoteCurrency.uppercase(java.util.Locale.US)) {
+            "USD", "USDT" -> 1.0
+            "JPY" -> quotes["USDJPY"]?.price?.takeIf { it > 0.0 }?.let { 1.0 / it }
+            "CHF" -> quotes["USDCHF"]?.price?.takeIf { it > 0.0 }?.let { 1.0 / it }
+            "CAD" -> quotes["USDCAD"]?.price?.takeIf { it > 0.0 }?.let { 1.0 / it }
+            "GBP", "EUR", "AUD", "NZD" -> quotes["${q}USD"]?.price?.takeIf { it > 0.0 }
+            else -> null
+        }
+    }
+
+    fun calculatePnl(
+        direction: String,
+        entry: Double,
+        exit: Double,
+        size: Double,
+        contractSize: Double,
+        quoteToUsdRate: Double = 1.0
+    ): Double? {
+        if (entry <= 0 || exit <= 0 || size <= 0 || contractSize <= 0 || quoteToUsdRate <= 0) return null
         val diff = if (direction.equals("LONG", ignoreCase = true)) exit - entry else entry - exit
-        return diff * size * contractSize
+        return diff * size * contractSize * quoteToUsdRate
     }
 
     fun calculateRMultiple(direction: String, entry: Double, stopLoss: Double, exit: Double): Double? {
@@ -172,7 +191,8 @@ object JournalAnalytics {
         stopLoss: Double,
         takeProfit: Double?,
         contractSize: Double?,
-        quoteIsUsd: Boolean
+        quoteIsUsd: Boolean,
+        quoteToUsdRate: Double? = if (quoteIsUsd) 1.0 else null
     ): PositionSizeResult {
         val warnings = mutableListOf<String>()
         val riskAmount = if (config.useFixedRisk) config.fixedRiskAmount else config.accountBalance * (config.riskPercent / 100.0)
@@ -193,8 +213,9 @@ object JournalAnalytics {
             warnings += "R:R (${String.format(java.util.Locale.US, "1:%.2f", rr)}) is below minimum ${String.format(java.util.Locale.US, "1:%.2f", config.minRiskReward)}."
         }
 
-        if (!quoteIsUsd) {
-            warnings += "Quote currency is not USD; FX conversion rate required before exact lot sizing."
+        val effectiveRate = if (quoteIsUsd) 1.0 else quoteToUsdRate?.takeIf { it > 0.0 }
+        if (effectiveRate == null) {
+            warnings += "Live FX conversion rate unavailable for non-USD quote currency."
         }
         if (contractSize == null || contractSize <= 0.0) {
             warnings += "Contract size specification missing for this instrument."
@@ -204,7 +225,7 @@ object JournalAnalytics {
             return PositionSizeResult(false, riskAmount, stopDist.coerceAtLeast(0.0), null, null, null, rr, warnings)
         }
 
-        val units = if (quoteIsUsd && stopDist > 0.0) riskAmount / stopDist else null
+        val units = if (effectiveRate != null && stopDist > 0.0) riskAmount / (stopDist * effectiveRate) else null
         val lots = if (units != null && contractSize != null && contractSize > 0.0) units / contractSize else null
         val potentialReward = if (rr != null) riskAmount * rr else null
 

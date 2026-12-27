@@ -21,11 +21,11 @@ private val Context.lkfxDataStore by preferencesDataStore(name = "lkfx_prefs")
 
 data class ChartOverlaySettings(
     val showVolume: Boolean = true,
-    val showSwings: Boolean = true,
+    val showSwings: Boolean = false,
     val showStructure: Boolean = true,
     val showFvg: Boolean = true,
     val showOrderBlocks: Boolean = true,
-    val showLiquidity: Boolean = true,
+    val showLiquidity: Boolean = false,
     val showPremiumDiscount: Boolean = true,
     val showSessionLevels: Boolean = false
 )
@@ -84,11 +84,11 @@ class PreferencesStore(private val context: Context) {
             watchlistSymbols = p[Keys.WATCHLIST] ?: emptySet(),
             overlays = ChartOverlaySettings(
                 showVolume = p[Keys.OV_VOL] ?: true,
-                showSwings = p[Keys.OV_SWINGS] ?: true,
+                showSwings = false,
                 showStructure = p[Keys.OV_STRUCT] ?: true,
                 showFvg = p[Keys.OV_FVG] ?: true,
                 showOrderBlocks = p[Keys.OV_OB] ?: true,
-                showLiquidity = p[Keys.OV_LIQ] ?: true,
+                showLiquidity = p[Keys.OV_LIQ] ?: false,
                 showPremiumDiscount = p[Keys.OV_PD] ?: true,
                 showSessionLevels = p[Keys.OV_SESS] ?: false
             ),

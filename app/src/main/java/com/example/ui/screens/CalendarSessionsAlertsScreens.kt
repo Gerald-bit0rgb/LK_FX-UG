@@ -59,6 +59,8 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarn
+import com.example.ui.theme.BearishRed
+import com.example.ui.theme.BearishRedMuted
 import com.example.ui.theme.BullishGreen
 import com.example.ui.theme.BullishGreenMuted
 import com.example.ui.theme.CyanContainer
@@ -144,27 +146,110 @@ fun SessionsScreen(state: MarketUiState, tzId: String) {
 }
 
 @Composable
-fun CalendarAndNewsScreen(state: MarketUiState, onRefreshNews: () -> Unit) {
+fun CalendarAndNewsScreen(
+    state: MarketUiState,
+    tzId: String = TimeUtils.DEFAULT_TIMEZONE_ID,
+    onRefreshNews: () -> Unit,
+    onRefreshCalendar: () -> Unit = {}
+) {
     val context = LocalContext.current
+    var highImpactOnly by remember { mutableStateOf(true) }
+    val now = System.currentTimeMillis()
+    val filteredCalendar = remember(state.calendarEvents, highImpactOnly) {
+        val base = if (highImpactOnly) {
+            state.calendarEvents.filter { it.impact.equals("High", ignoreCase = true) }
+        } else state.calendarEvents
+        base.filter { it.timestampMs >= now - 6 * 3_600_000L }.take(30)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            TerminalCard(borderColor = AmberWarn.copy(alpha = 0.45f)) {
-                StatusPill("PROVIDER REQUIRED", AmberWarn, AmberContainer)
-                Spacer(Modifier.height(6.dp))
-                Text("Economic Calendar", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "No unauthenticated free economic calendar API is bundled in this APK. LK_FX never fabricates macro events, forecast numbers, or actual releases.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+            SectionHeader(
+                title = "Economic Calendar",
+                subtitle = "Weekly macro schedule displayed in ${TimeUtils.tzShortLabel(tzId)}",
+                trailing = {
+                    IconButton(onClick = onRefreshCalendar) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh calendar", tint = CyanInfo)
+                    }
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = highImpactOnly,
+                    onClick = { highImpactOnly = true },
+                    label = { Text("High Impact (Red)") },
+                    modifier = Modifier.height(48.dp)
+                )
+                FilterChip(
+                    selected = !highImpactOnly,
+                    onClick = { highImpactOnly = false },
+                    label = { Text("All Events") },
+                    modifier = Modifier.height(48.dp)
                 )
             }
         }
+        when {
+            state.calendarLoading -> item { LoadingStateView("Loading weekly economic calendar...") }
+            state.calendarError != null -> item { ErrorStateView(state.calendarError, offline = true, onRetry = onRefreshCalendar) }
+            filteredCalendar.isEmpty() -> item {
+                EmptyStateView(
+                    title = "No upcoming matching events",
+                    message = "Switch to All Events or tap refresh to reload this week's macro schedule.",
+                    actionLabel = "Refresh",
+                    onAction = onRefreshCalendar
+                )
+            }
+            else -> items(filteredCalendar, key = { it.id }) { ev ->
+                val isHigh = ev.impact.equals("High", ignoreCase = true)
+                val isMed = ev.impact.equals("Medium", ignoreCase = true)
+                val impactColor = when {
+                    isHigh -> BearishRed
+                    isMed -> AmberWarn
+                    else -> TextSecondary
+                }
+                val impactBg = when {
+                    isHigh -> BearishRedMuted
+                    isMed -> AmberContainer
+                    else -> ObsidianSurfaceVariant
+                }
+                val minsAway = (ev.timestampMs - now) / 60_000L
+                val countdown = when {
+                    minsAway > 60 -> "In ${minsAway / 60}h ${minsAway % 60}m"
+                    minsAway >= 0 -> "In ${minsAway}m"
+                    else -> "Released"
+                }
+                TerminalCard(borderColor = if (isHigh && minsAway in 0..120) BearishRed.copy(alpha = 0.5f) else ObsidianSurfaceVariant) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatusPill("${ev.country} · ${ev.impact.uppercase()}", impactColor, impactBg, showDot = isHigh)
+                            Text(TimeUtils.formatDateTime(ev.timestampMs, tzId), style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                        }
+                        Text(countdown, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (minsAway in 0..90 && isHigh) BearishRed else CyanInfo)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(ev.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                    if (ev.forecast.isNotBlank() || ev.previous.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Forecast: ${ev.forecast.ifBlank { "—" }} · Previous: ${ev.previous.ifBlank { "—" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+        }
         item {
+            Spacer(Modifier.height(4.dp))
             SectionHeader(
                 title = "Central Bank & Macro News",
                 subtitle = "Verified public RSS · European Central Bank",

@@ -16,11 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingFlat
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material3.Button
@@ -28,21 +33,33 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.TradeCopyHelper
 import com.example.data.model.FeedStatus
 import com.example.data.model.MarketBias
 import com.example.data.model.SetupStatus
+import com.example.data.model.TradePlan
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
@@ -52,12 +69,14 @@ import com.example.ui.theme.BullishGreenMuted
 import com.example.ui.theme.CyanContainer
 import com.example.ui.theme.CyanInfo
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.MonoPriceSmall
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceVariant
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
+import kotlinx.coroutines.delay
 
 @Composable
 fun TerminalCard(
@@ -215,6 +234,159 @@ fun MetricCell(
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+fun CopyablePriceCell(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier,
+    copyLabel: String = label,
+    tag: String? = null
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var copied by remember(value) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1400)
+            copied = false
+        }
+    }
+
+    Surface(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            TradeCopyHelper.copyPrice(context, copyLabel, value)
+            copied = true
+        },
+        shape = RoundedCornerShape(8.dp),
+        color = if (copied) BullishGreenMuted else ObsidianSurfaceVariant,
+        border = BorderStroke(1.dp, if (copied) BullishGreen.copy(alpha = 0.6f) else valueColor.copy(alpha = 0.28f)),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .let { if (tag != null) it.testTag(tag) else it }
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (copied) "COPIED" else label.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (copied) BullishGreen else TextTertiary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(3.dp))
+                Icon(
+                    imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy $copyLabel",
+                    tint = if (copied) BullishGreen else valueColor.copy(alpha = 0.85f),
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = value,
+                style = MonoPriceSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = valueColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun SignalQuickActionRow(
+    symbol: String,
+    plan: TradePlan,
+    modifier: Modifier = Modifier,
+    onSendToRiskCalc: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var copiedAll by remember(symbol, plan.entryMid) { mutableStateOf(false) }
+
+    LaunchedEffect(copiedAll) {
+        if (copiedAll) {
+            delay(1600)
+            copiedAll = false
+        }
+    }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                TradeCopyHelper.copyFullSignal(context, symbol, plan)
+                copiedAll = true
+            },
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("copy_full_signal_button"),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Icon(
+                imageVector = if (copiedAll) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                contentDescription = null,
+                tint = if (copiedAll) BullishGreen else CyanInfo,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (copiedAll) "Copied Signal" else "Copy Signal",
+                color = if (copiedAll) BullishGreen else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (onSendToRiskCalc != null) {
+            OutlinedButton(
+                onClick = onSendToRiskCalc,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("send_to_risk_calc_button"),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Calculate,
+                    contentDescription = "Calculate Lot Size",
+                    tint = GoldAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        OutlinedButton(
+            onClick = { TradeCopyHelper.openMetaTrader5(context) },
+            modifier = Modifier
+                .weight(0.85f)
+                .height(48.dp)
+                .testTag("open_mt5_button"),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = null,
+                tint = EmeraldPrimary,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("Open MT5", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

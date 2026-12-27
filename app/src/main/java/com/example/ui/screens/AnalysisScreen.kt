@@ -55,15 +55,19 @@ import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
 import com.example.core.TimeUtils
 import com.example.data.model.AiAnalysisReport
+import com.example.data.model.MarketBias
 import com.example.data.model.MtfConfig
 import com.example.data.model.SavedAnalysis
 import com.example.data.model.Timeframe
+import com.example.domain.engine.TradeLifecycleEngine
 import com.example.ui.components.BiasBadge
+import com.example.ui.components.CopyablePriceCell
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.MetricCell
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SetupStatusBadge
+import com.example.ui.components.SignalQuickActionRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.AmberContainer
@@ -72,7 +76,9 @@ import com.example.ui.theme.BearishRed
 import com.example.ui.theme.BullishGreen
 import com.example.ui.theme.CyanContainer
 import com.example.ui.theme.CyanInfo
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.MonoPriceSmall
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
@@ -88,11 +94,14 @@ import com.example.ui.viewmodel.MarketUiState
 fun AnalysisScreen(
     state: MarketUiState,
     tzId: String,
+    defaultBalance: Double = 10_000.0,
+    defaultRiskPct: Double = 1.0,
     onUpdateMtfConfig: (MtfConfig) -> Unit,
     onRunMtf: () -> Unit,
     onRunAi: (compareAll: Boolean) -> Unit,
     onSendChat: (String) -> Unit,
-    onArchiveAnalysis: (SavedAnalysis) -> Unit
+    onArchiveAnalysis: (SavedAnalysis) -> Unit,
+    onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit = { _, _, _, _, _ -> }
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("MTF Engine", "AI Reports", "Chart Q&A")
@@ -110,7 +119,7 @@ fun AnalysisScreen(
         }
 
         when (selectedTab) {
-            0 -> MtfTab(state, tzId, onUpdateMtfConfig, onRunMtf, onArchiveAnalysis)
+            0 -> MtfTab(state, tzId, defaultBalance, defaultRiskPct, onUpdateMtfConfig, onRunMtf, onArchiveAnalysis, onSendToRiskCalc)
             1 -> AiReportsTab(state, onRunAi, onArchiveAnalysis)
             2 -> ChartChatTab(state, onSendChat)
         }
@@ -121,9 +130,12 @@ fun AnalysisScreen(
 private fun MtfTab(
     state: MarketUiState,
     tzId: String,
+    defaultBalance: Double,
+    defaultRiskPct: Double,
     onUpdateMtfConfig: (MtfConfig) -> Unit,
     onRunMtf: () -> Unit,
-    onArchive: (SavedAnalysis) -> Unit
+    onArchive: (SavedAnalysis) -> Unit,
+    onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -185,21 +197,61 @@ private fun MtfTab(
                         mtf.tradePlan?.let { plan ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MetricCell("Entry Zone", "${FormatUtils.formatPrice(plan.entryZoneLow, state.selectedSymbol)}–${FormatUtils.formatPrice(plan.entryZoneHigh, state.selectedSymbol)}", Modifier.weight(1.3f))
-                                MetricCell("Entry Mid", FormatUtils.formatPrice(plan.entryMid, state.selectedSymbol), Modifier.weight(0.9f))
+                                CopyablePriceCell("Entry Mid", FormatUtils.formatPrice(plan.entryMid, state.selectedSymbol), GoldAccent, Modifier.weight(0.9f), copyLabel = "Entry")
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricCell("Stop Loss (SL)", FormatUtils.formatPrice(plan.stopLoss, state.selectedSymbol), BearishRed, Modifier.weight(1f))
+                                CopyablePriceCell("Stop Loss (SL)", FormatUtils.formatPrice(plan.stopLoss, state.selectedSymbol), BearishRed, Modifier.weight(1f), copyLabel = "SL")
                                 MetricCell("Direction", if (plan.direction.name == "BULLISH") "BUY / LONG" else "SELL / SHORT", if (plan.direction.name == "BULLISH") BullishGreen else BearishRed, Modifier.weight(1f))
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricCell("TP1 (${FormatUtils.formatRatio(plan.riskRewardTp1)})", FormatUtils.formatPrice(plan.takeProfit1, state.selectedSymbol), CyanInfo, Modifier.weight(1f))
-                                MetricCell("TP2 (${FormatUtils.formatRatio(plan.riskRewardTp2)})", FormatUtils.formatPrice(plan.takeProfit2, state.selectedSymbol), BullishGreen, Modifier.weight(1f))
+                                CopyablePriceCell("TP1 (${FormatUtils.formatRatio(plan.riskRewardTp1)})", FormatUtils.formatPrice(plan.takeProfit1, state.selectedSymbol), CyanInfo, Modifier.weight(1f), copyLabel = "TP1")
+                                CopyablePriceCell("TP2 (${FormatUtils.formatRatio(plan.riskRewardTp2)})", FormatUtils.formatPrice(plan.takeProfit2, state.selectedSymbol), BullishGreen, Modifier.weight(1f), copyLabel = "TP2")
                             }
                             Spacer(Modifier.height(8.dp))
+                            val lotBadge = remember(state.selectedSymbol, plan, defaultBalance, defaultRiskPct, state.quotes) {
+                                TradeLifecycleEngine.formatLotBadge(state.selectedSymbol, plan, defaultBalance, defaultRiskPct, state.quotes)
+                            }
+                            val newsWarn = remember(state.selectedSymbol, state.calendarEvents) {
+                                TradeLifecycleEngine.findUpcomingNewsWarning(state.selectedSymbol, state.calendarEvents)
+                            }
+                            if (lotBadge != null || newsWarn != null || plan.spreadWarning != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (lotBadge != null) {
+                                        StatusPill(
+                                            text = "Size: $lotBadge (${defaultRiskPct}%)",
+                                            color = EmeraldPrimary,
+                                            backgroundColor = EmeraldContainer
+                                        )
+                                    }
+                                    val warn = newsWarn ?: plan.spreadWarning
+                                    if (warn != null) {
+                                        Text(
+                                            text = warn,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AmberWarn,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
                             Text(plan.invalidationReason, style = MaterialTheme.typography.bodySmall, color = AmberWarn)
                             Spacer(Modifier.height(10.dp))
+                            SignalQuickActionRow(
+                                symbol = state.selectedSymbol,
+                                plan = plan,
+                                onSendToRiskCalc = {
+                                    onSendToRiskCalc(state.selectedSymbol, plan.direction, plan.entryMid, plan.stopLoss, plan.takeProfit2)
+                                }
+                            )
+                            Spacer(Modifier.height(8.dp))
                             OutlinedButton(
                                 onClick = {
                                     onArchive(
@@ -427,14 +479,14 @@ private fun AiReportCard(report: AiAnalysisReport, onSave: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MetricCell("Stance", report.tradeDirection, Modifier.weight(1f))
-            MetricCell("Entry", report.entryRegion, Modifier.weight(1f))
+            CopyablePriceCell("Entry", report.entryRegion, GoldAccent, Modifier.weight(1f))
             MetricCell("R:R", report.riskReward, CyanInfo, Modifier.weight(0.7f))
         }
         Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetricCell("Stop Loss", report.stopLoss, BearishRed, Modifier.weight(1f))
-            MetricCell("TP1", report.takeProfit1, CyanInfo, Modifier.weight(1f))
-            MetricCell("TP2", report.takeProfit2, BullishGreen, Modifier.weight(1f))
+            CopyablePriceCell("Stop Loss", report.stopLoss, BearishRed, Modifier.weight(1f), copyLabel = "SL")
+            CopyablePriceCell("TP1", report.takeProfit1, CyanInfo, Modifier.weight(1f))
+            CopyablePriceCell("TP2", report.takeProfit2, BullishGreen, Modifier.weight(1f))
         }
         Spacer(Modifier.height(10.dp))
         Text("Confidence: ${report.confidenceAssessment}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)

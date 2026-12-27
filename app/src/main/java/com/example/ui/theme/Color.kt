@@ -36,3 +36,16 @@ val TextTertiary = Color(0xFF64748B)
 val TextOnEmerald = Color(0xFF022016)
 val TextOnRed = Color(0xFF2A030B)
 val TextOnGold = Color(0xFF231A02)
+
+// Distinct chart overlay & drawing palette (kept visually separate from BullishGreen/BearishRed candles)
+val ChartFvgBull = Color(0xFF06B6D4)      // Teal Cyan
+val ChartFvgBear = Color(0xFFE879F9)      // Magenta Orchid
+val ChartStructBull = Color(0xFF60A5FA)   // Sky Blue
+val ChartStructBear = Color(0xFFFB923C)   // Tangerine Orange
+val ChartDrawHLine = Color(0xFF38BDF8)    // Cyan
+val ChartDrawTrend = Color(0xFFF2C94C)    // Gold
+val ChartDrawBox = Color(0xFF818CF8)      // Indigo Periwinkle
+val ChartDrawFib = Color(0xFFF59E0B)      // Amber
+val ChartSignalSl = Color(0xFFF97316)     // Vivid Orange
+val ChartSignalTp2 = Color(0xFF2DD4BF)    // Bright Aqua Mint
+

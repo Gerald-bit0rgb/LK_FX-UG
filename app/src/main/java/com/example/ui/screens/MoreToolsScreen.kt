@@ -57,7 +57,7 @@ import com.example.ui.viewmodel.MarketUiState
 enum class MoreTool(val title: String, val subtitle: String, val icon: ImageVector, val tint: Color) {
     JOURNAL("Trading Journal & Analytics", "Log trades, equity curve, strategies & risk calc", Icons.Outlined.Book, EmeraldPrimary),
     SESSIONS("Trading Sessions & Levels", "DST-accurate Sydney, Tokyo, London & NY in EAT", Icons.Outlined.Schedule, GoldAccent),
-    CALENDAR("Economic Calendar & News", "Macro status & verified ECB RSS headlines", Icons.Outlined.CalendarMonth, CyanInfo),
+    CALENDAR("Economic Calendar & News", "High-impact macro schedule & verified ECB RSS headlines", Icons.Outlined.CalendarMonth, CyanInfo),
     ALERTS("Price Alerts & Notifications", "Active crossing alerts & notification centre", Icons.Outlined.NotificationsActive, GoldAccent),
     AI_PROVIDERS("AI Providers", "Gemini AI Logic & Tauric AI slots 1–3", Icons.Outlined.AutoAwesome, VioletAi),
     SETTINGS("Settings & Account", "Timezone, SMC engine rules, profile & account", Icons.Outlined.Settings, TextSecondary)
@@ -85,6 +85,8 @@ fun MoreToolsHubScreen(
     onMarkNotifRead: (String) -> Unit,
     onDeleteNotif: (String) -> Unit,
     onRefreshNews: () -> Unit,
+    onRefreshCalendar: () -> Unit = {},
+    riskPrefill: RiskCalcPrefill? = null,
     onSaveTauric: (AiProviderSlot, String, String, String, Boolean) -> Unit,
     onTimezoneChange: (String) -> Unit,
     onSmcConfigChange: (Int, Int, BreakMethod) -> Unit,
@@ -114,15 +116,17 @@ fun MoreToolsHubScreen(
                 MoreTool.JOURNAL -> JournalPerformanceScreen(
                     tradesState = tradesState,
                     performance = performance,
+                    quotes = marketState.quotes,
                     defaultBalance = prefs.accountBalance,
                     defaultRiskPct = prefs.riskPercent,
                     defaultMinRr = prefs.minRiskReward,
+                    riskPrefill = riskPrefill,
                     onAddTrade = onAddTrade,
                     onUpdateTrade = onUpdateTrade,
                     onDeleteTrade = onDeleteTrade
                 )
                 MoreTool.SESSIONS -> SessionsScreen(marketState, prefs.timezoneId)
-                MoreTool.CALENDAR -> CalendarAndNewsScreen(marketState, onRefreshNews)
+                MoreTool.CALENDAR -> CalendarAndNewsScreen(marketState, prefs.timezoneId, onRefreshNews, onRefreshCalendar)
                 MoreTool.ALERTS -> AlertsAndNotificationsScreen(
                     defaultSymbol = marketState.selectedSymbol,
                     alertsState = alertsState,

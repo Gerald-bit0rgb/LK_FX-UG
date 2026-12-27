@@ -56,15 +56,19 @@ import com.example.core.FormatUtils
 import com.example.core.TimeUtils
 import com.example.data.model.AssetClass
 import com.example.data.model.FeedStatus
+import com.example.data.model.MarketBias
 import com.example.data.model.MarketQuote
 import com.example.data.model.SupportedInstruments
 import com.example.domain.engine.PerformanceSummary
 import com.example.domain.engine.SessionEngine
+import com.example.domain.engine.TradeLifecycleEngine
 import com.example.ui.components.BiasBadge
+import com.example.ui.components.CopyablePriceCell
 import com.example.ui.components.FeedStatusBadge
 import com.example.ui.components.MetricCell
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SetupStatusBadge
+import com.example.ui.components.SignalQuickActionRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.AmberContainer
@@ -94,13 +98,16 @@ fun DashboardScreen(
     activeAlertsCount: Int,
     unreadNotifsCount: Int,
     watchlistSymbols: Set<String> = emptySet(),
+    defaultBalance: Double = 10_000.0,
+    defaultRiskPct: Double = 1.0,
     onSelectSymbol: (String) -> Unit,
     onToggleWatchlist: (String) -> Unit = {},
     onRefresh: () -> Unit,
     onOpenChart: () -> Unit,
     onOpenAnalysis: () -> Unit,
     onOpenAlerts: () -> Unit,
-    onOpenJournal: () -> Unit
+    onOpenJournal: () -> Unit,
+    onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit = { _, _, _, _, _ -> }
 ) {
     val quote = state.selectedQuote
     val smc = state.smcResult
@@ -398,31 +405,74 @@ fun DashboardScreen(
                 val activeSignalPlan = mtf?.tradePlan ?: state.chartSignalPlan
                 activeSignalPlan?.let { plan ->
                     Spacer(Modifier.height(10.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCell(
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CopyablePriceCell(
                             if (plan.direction.name == "BULLISH") "BUY Entry" else "SELL Entry",
                             FormatUtils.formatPrice(plan.entryMid, state.selectedSymbol),
-                            Modifier.weight(1f)
+                            GoldAccent,
+                            Modifier.weight(1f),
+                            copyLabel = "Entry"
                         )
-                        MetricCell(
+                        CopyablePriceCell(
                             "SL",
                             FormatUtils.formatPrice(plan.stopLoss, state.selectedSymbol),
                             BearishRed,
                             Modifier.weight(1f)
                         )
-                        MetricCell(
+                        CopyablePriceCell(
                             "TP1",
                             FormatUtils.formatPrice(plan.takeProfit1, state.selectedSymbol),
                             CyanInfo,
                             Modifier.weight(1f)
                         )
-                        MetricCell(
+                        CopyablePriceCell(
                             "TP2",
                             FormatUtils.formatPrice(plan.takeProfit2, state.selectedSymbol),
                             BullishGreen,
                             Modifier.weight(1f)
                         )
                     }
+                    val lotBadge = remember(state.selectedSymbol, plan, defaultBalance, defaultRiskPct, state.quotes) {
+                        TradeLifecycleEngine.formatLotBadge(state.selectedSymbol, plan, defaultBalance, defaultRiskPct, state.quotes)
+                    }
+                    val newsWarn = remember(state.selectedSymbol, state.calendarEvents) {
+                        TradeLifecycleEngine.findUpcomingNewsWarning(state.selectedSymbol, state.calendarEvents)
+                    }
+                    if (lotBadge != null || newsWarn != null || plan.spreadWarning != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (lotBadge != null) {
+                                StatusPill(
+                                    text = "Size: $lotBadge (${defaultRiskPct}%)",
+                                    color = EmeraldPrimary,
+                                    backgroundColor = EmeraldContainer
+                                )
+                            }
+                            val warn = newsWarn ?: plan.spreadWarning
+                            if (warn != null) {
+                                Text(
+                                    text = warn,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmberWarn,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    SignalQuickActionRow(
+                        symbol = state.selectedSymbol,
+                        plan = plan,
+                        onSendToRiskCalc = {
+                            onSendToRiskCalc(state.selectedSymbol, plan.direction, plan.entryMid, plan.stopLoss, plan.takeProfit2)
+                        }
+                    )
                 }
             }
         }

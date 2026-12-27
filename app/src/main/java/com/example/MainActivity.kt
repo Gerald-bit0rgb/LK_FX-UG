@@ -73,6 +73,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.FormatUtils
 import com.example.core.SignalNotificationHelper
+import com.example.core.WatchlistSignalWorker
 import com.example.core.configureAppCheck
 import com.example.data.firebase.LkFxRepository
 import com.example.data.firebase.signOutUser
@@ -83,6 +84,7 @@ import com.example.ui.screens.ChartScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.MoreTool
 import com.example.ui.screens.MoreToolsHubScreen
+import com.example.ui.screens.RiskCalcPrefill
 import com.example.ui.screens.ScannerSignalsScreen
 import com.example.data.model.AppNotification
 import com.example.data.model.JournalTrade
@@ -331,6 +333,15 @@ private fun AuthenticatedTerminal(
         }
     }
 
+    // Schedule / cancel WorkManager background watchlist monitor whenever notifications or watchlist change
+    LaunchedEffect(prefs.notificationsEnabled, prefs.watchlistSymbols) {
+        WatchlistSignalWorker.syncSchedule(
+            context = context,
+            enabled = prefs.notificationsEnabled,
+            hasWatchlist = prefs.watchlistSymbols.isNotEmpty()
+        )
+    }
+
     // Dispatch device notifications + in-app alert banner whenever a watched pair triggers a BUY/SELL signal
     LaunchedEffect(tradingVm, userVm) {
         SignalNotificationHelper.ensureChannel(context)
@@ -356,6 +367,28 @@ private fun AuthenticatedTerminal(
         }
     }
 
+    // Dispatch trade lifecycle alerts (Entry Triggered, TP1 Hit -> Break-Even, TP2 Hit, SL Hit)
+    LaunchedEffect(tradingVm, userVm) {
+        SignalNotificationHelper.ensureChannel(context)
+        tradingVm.lifecycleEvents.collect { evt ->
+            SignalNotificationHelper.notifyLifecycleEvent(
+                context = context,
+                symbol = evt.symbol,
+                milestoneLabel = evt.milestone.label,
+                livePrice = evt.livePrice,
+                plan = evt.plan
+            )
+            val liveStr = FormatUtils.formatPrice(evt.livePrice, evt.symbol)
+            val msg = "${evt.milestone.label} @ $liveStr"
+            userVm?.logSignalNotification(
+                symbol = evt.symbol,
+                title = "${evt.symbol} · ${evt.milestone.label}",
+                message = msg
+            )
+            snackbarHostState.showSnackbar("${evt.symbol}: $msg")
+        }
+    }
+
     // Monitor live quotes against user's active price alerts
     LaunchedEffect(marketState.quotes, userVm) {
         if (userVm != null && marketState.quotes.isNotEmpty()) {
@@ -365,6 +398,13 @@ private fun AuthenticatedTerminal(
 
     var currentTab by remember { mutableStateOf(TerminalTab.DASHBOARD) }
     var selectedMoreTool by remember { mutableStateOf<MoreTool?>(null) }
+    var riskCalcPrefill by remember { mutableStateOf<RiskCalcPrefill?>(null) }
+
+    val openRiskCalc: (String, MarketBias, Double, Double, Double) -> Unit = { sym, dir, entry, sl, tp ->
+        riskCalcPrefill = RiskCalcPrefill(sym, dir, entry, sl, tp)
+        selectedMoreTool = MoreTool.JOURNAL
+        currentTab = TerminalTab.MORE
+    }
 
     if (currentTab != TerminalTab.DASHBOARD && selectedMoreTool == null) {
         BackHandler { currentTab = TerminalTab.DASHBOARD }
@@ -386,6 +426,8 @@ private fun AuthenticatedTerminal(
                     activeAlertsCount = activeAlertsCount,
                     unreadNotifsCount = unreadNotifsCount,
                     watchlistSymbols = prefs.watchlistSymbols,
+                    defaultBalance = prefs.accountBalance,
+                    defaultRiskPct = prefs.riskPercent,
                     onSelectSymbol = { tradingVm.selectInstrument(it) },
                     onToggleWatchlist = handleToggleWatchlist,
                     onRefresh = {
@@ -399,9 +441,11 @@ private fun AuthenticatedTerminal(
                         currentTab = TerminalTab.MORE
                     },
                     onOpenJournal = {
+                        riskCalcPrefill = null
                         selectedMoreTool = MoreTool.JOURNAL
                         currentTab = TerminalTab.MORE
-                    }
+                    },
+                    onSendToRiskCalc = openRiskCalc
                 )
                 TerminalTab.CHARTS -> ChartScreen(
                     state = marketState,
@@ -409,26 +453,34 @@ private fun AuthenticatedTerminal(
                     overlays = prefs.overlays,
                     savedDrawings = savedDrawings,
                     watchlistSymbols = prefs.watchlistSymbols,
+                    defaultBalance = prefs.accountBalance,
+                    defaultRiskPct = prefs.riskPercent,
                     onSelectSymbol = { tradingVm.selectInstrument(it) },
                     onSelectTimeframe = { tradingVm.selectTimeframe(it) },
                     onRefresh = { tradingVm.loadSelectedChart(force = true) },
                     onUpdateOverlays = { tradingVm.updateOverlays(it) },
                     onSaveDrawing = { if (userVm != null) userVm.saveDrawing(it) else showGuestHint() },
                     onDeleteDrawing = { if (userVm != null) userVm.deleteDrawing(it) else showGuestHint() },
-                    onToggleWatchlist = handleToggleWatchlist
+                    onToggleWatchlist = handleToggleWatchlist,
+                    onSendToRiskCalc = openRiskCalc
                 )
                 TerminalTab.ANALYSIS -> AnalysisScreen(
                     state = marketState,
                     tzId = prefs.timezoneId,
+                    defaultBalance = prefs.accountBalance,
+                    defaultRiskPct = prefs.riskPercent,
                     onUpdateMtfConfig = { tradingVm.updateMtfConfig(it) },
                     onRunMtf = { tradingVm.runMtfAnalysis() },
                     onRunAi = { tradingVm.runAiAnalysis(it) },
                     onSendChat = { tradingVm.sendChatMessage(it) },
-                    onArchiveAnalysis = { if (userVm != null) userVm.saveAnalysis(it) else showGuestHint() }
+                    onArchiveAnalysis = { if (userVm != null) userVm.saveAnalysis(it) else showGuestHint() },
+                    onSendToRiskCalc = openRiskCalc
                 )
                 TerminalTab.SIGNALS -> ScannerSignalsScreen(
                     state = marketState,
                     watchlistSymbols = prefs.watchlistSymbols,
+                    defaultBalance = prefs.accountBalance,
+                    defaultRiskPct = prefs.riskPercent,
                     onRunScan = { tradingVm.runMarketScanner() },
                     onCheckWatchlist = { tradingVm.checkWatchlistSignals(silent = false) },
                     onToggleWatchlist = handleToggleWatchlist,
@@ -439,16 +491,21 @@ private fun AuthenticatedTerminal(
                     onLogSignalToJournal = {
                         if (userVm != null) {
                             userVm.addTrade(it)
+                            riskCalcPrefill = null
                             selectedMoreTool = MoreTool.JOURNAL
                             currentTab = TerminalTab.MORE
                         } else {
                             showGuestHint()
                         }
-                    }
+                    },
+                    onSendToRiskCalc = openRiskCalc
                 )
                 TerminalTab.MORE -> MoreToolsHubScreen(
                     selectedTool = selectedMoreTool,
-                    onSelectTool = { selectedMoreTool = it },
+                    onSelectTool = {
+                        if (it != MoreTool.JOURNAL) riskCalcPrefill = null
+                        selectedMoreTool = it
+                    },
                     marketState = marketState,
                     prefs = prefs,
                     aiConfigs = aiConfigs,
@@ -469,6 +526,8 @@ private fun AuthenticatedTerminal(
                     onMarkNotifRead = { if (userVm != null) userVm.markNotificationRead(it) else showGuestHint() },
                     onDeleteNotif = { if (userVm != null) userVm.deleteNotification(it) else showGuestHint() },
                     onRefreshNews = { tradingVm.fetchNews() },
+                    onRefreshCalendar = { tradingVm.fetchEconomicCalendar(forceRefresh = true) },
+                    riskPrefill = riskCalcPrefill,
                     onSaveTauric = { s, u, m, k, e -> tradingVm.saveTauricProvider(s, u, m, k, e) },
                     onTimezoneChange = { tradingVm.updateTimezone(it) },
                     onSmcConfigChange = { ext, intB, bm -> tradingVm.updateSmcConfig(ext, intB, bm) },
@@ -493,7 +552,10 @@ private fun AuthenticatedTerminal(
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
-                                    if (tab != TerminalTab.MORE) selectedMoreTool = null
+                                    if (tab != TerminalTab.MORE) {
+                                        selectedMoreTool = null
+                                        riskCalcPrefill = null
+                                    }
                                     currentTab = tab
                                 },
                                 icon = {
@@ -522,7 +584,10 @@ private fun AuthenticatedTerminal(
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
-                                    if (tab != TerminalTab.MORE) selectedMoreTool = null
+                                    if (tab != TerminalTab.MORE) {
+                                        selectedMoreTool = null
+                                        riskCalcPrefill = null
+                                    }
                                     currentTab = tab
                                 },
                                 icon = {

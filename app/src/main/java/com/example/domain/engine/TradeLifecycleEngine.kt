@@ -1,0 +1,142 @@
+package com.example.domain.engine
+
+import com.example.core.FormatUtils
+import com.example.data.model.JournalTrade
+import com.example.data.model.MarketBias
+import com.example.data.model.MarketQuote
+import com.example.data.model.SupportedInstruments
+import com.example.data.model.TradePlan
+import com.example.data.network.EconomicEvent
+
+enum class SignalMilestone(val label: String) {
+    ENTRY_TRIGGERED("Entry Triggered"),
+    TP1_HIT("TP1 Hit — Move SL to Break-Even"),
+    TP2_HIT("TP2 Target Reached"),
+    SL_HIT("SL Hit — Setup Invalidated")
+}
+
+data class LifecycleNotificationEvent(
+    val symbol: String,
+    val milestone: SignalMilestone,
+    val livePrice: Double,
+    val plan: TradePlan
+)
+
+data class OpenTradeLiveStatus(
+    val livePrice: Double?,
+    val floatingPnlUsd: Double?,
+    val liveRMultiple: Double?,
+    val milestoneLabel: String?
+)
+
+object TradeLifecycleEngine {
+
+    fun evaluatePlanMilestone(plan: TradePlan, livePrice: Double): SignalMilestone? {
+        if (livePrice <= 0.0) return null
+        return when (plan.direction) {
+            MarketBias.BULLISH -> when {
+                livePrice <= plan.stopLoss -> SignalMilestone.SL_HIT
+                livePrice >= plan.takeProfit2 -> SignalMilestone.TP2_HIT
+                livePrice >= plan.takeProfit1 -> SignalMilestone.TP1_HIT
+                livePrice in plan.entryZoneLow..plan.entryZoneHigh -> SignalMilestone.ENTRY_TRIGGERED
+                else -> null
+            }
+            MarketBias.BEARISH -> when {
+                livePrice >= plan.stopLoss -> SignalMilestone.SL_HIT
+                livePrice <= plan.takeProfit2 -> SignalMilestone.TP2_HIT
+                livePrice <= plan.takeProfit1 -> SignalMilestone.TP1_HIT
+                livePrice in plan.entryZoneLow..plan.entryZoneHigh -> SignalMilestone.ENTRY_TRIGGERED
+                else -> null
+            }
+            else -> null
+        }
+    }
+
+    fun evaluateOpenTrade(trade: JournalTrade, quotes: Map<String, MarketQuote>): OpenTradeLiveStatus {
+        val quote = quotes[trade.symbol]
+        val live = quote?.price ?: return OpenTradeLiveStatus(null, null, null, null)
+        val inst = SupportedInstruments.bySymbol(trade.symbol)
+        val rate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes) ?: 1.0
+        val pnl = JournalAnalytics.calculatePnl(
+            direction = trade.direction,
+            entry = trade.entryPrice,
+            exit = live,
+            size = trade.positionSize,
+            contractSize = inst.contractSize ?: 1.0,
+            quoteToUsdRate = rate
+        )
+        val rMult = JournalAnalytics.calculateRMultiple(trade.direction, trade.entryPrice, trade.stopLoss, live)
+        val isLong = trade.direction.equals("LONG", ignoreCase = true)
+        val milestone = when {
+            isLong && trade.takeProfit > 0 && live >= trade.takeProfit -> "TP HIT"
+            !isLong && trade.takeProfit > 0 && live <= trade.takeProfit -> "TP HIT"
+            isLong && trade.stopLoss > 0 && live <= trade.stopLoss -> "SL HIT"
+            !isLong && trade.stopLoss > 0 && live >= trade.stopLoss -> "SL HIT"
+            rMult != null && rMult >= 1.0 -> "+${String.format(java.util.Locale.US, "%.1f", rMult)}R (BE safe)"
+            else -> null
+        }
+        return OpenTradeLiveStatus(live, pnl, rMult, milestone)
+    }
+
+    fun findUpcomingNewsWarning(
+        symbol: String,
+        events: List<EconomicEvent>,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        if (events.isEmpty()) return null
+        val currencies = currenciesForSymbol(symbol)
+        if (currencies.isEmpty()) return null
+        val windowStart = nowMs - 15 * 60_000L
+        val windowEnd = nowMs + 90 * 60_000L
+
+        val upcoming = events
+            .filter { it.impact.equals("High", ignoreCase = true) && it.country.uppercase() in currencies }
+            .filter { it.timestampMs in windowStart..windowEnd }
+            .minByOrNull { kotlin.math.abs(it.timestampMs - nowMs) }
+            ?: return null
+
+        val diffMin = (upcoming.timestampMs - nowMs) / 60_000L
+        return if (diffMin >= 0) {
+            "High-impact ${upcoming.country} news in ${diffMin}m: ${upcoming.title}"
+        } else {
+            "High-impact ${upcoming.country} news released ${-diffMin}m ago: ${upcoming.title}"
+        }
+    }
+
+    fun currenciesForSymbol(symbol: String): Set<String> {
+        val up = symbol.uppercase()
+        return when {
+            up in setOf("XAUUSD", "PAXGUSDT", "SLV", "SPY", "QQQ", "DIA", "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT") -> setOf("USD")
+            up.length == 6 && up.all { it.isLetter() } -> setOf(up.substring(0, 3), up.substring(3, 6))
+            else -> emptySet()
+        }
+    }
+
+    fun formatLotBadge(
+        symbol: String,
+        plan: TradePlan,
+        balance: Double,
+        riskPercent: Double,
+        quotes: Map<String, MarketQuote>
+    ): String? {
+        val inst = SupportedInstruments.bySymbol(symbol)
+        val rate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes) ?: return null
+        val riskAmt = balance * (riskPercent / 100.0)
+        val stopDist = kotlin.math.abs(plan.entryMid - plan.stopLoss)
+        if (riskAmt <= 0.0 || stopDist <= 0.0) return null
+        val contract = inst.contractSize ?: 1.0
+        val units = riskAmt / (stopDist * rate)
+        val lots = units / contract
+        if (lots <= 0.0 || lots.isNaN() || lots.isInfinite()) return null
+        val label = if (contract >= 1000.0) "lots" else "units"
+        val formatted = if (contract >= 1000.0) {
+            String.format(java.util.Locale.US, "%.2f", lots.coerceAtLeast(0.01))
+        } else {
+            FormatUtils.formatPrice(units, symbol).let {
+                if (units >= 10.0) String.format(java.util.Locale.US, "%.2f", units)
+                else String.format(java.util.Locale.US, "%.3f", units)
+            }
+        }
+        return "$formatted $label"
+    }
+}

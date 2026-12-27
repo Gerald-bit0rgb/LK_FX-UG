@@ -62,12 +62,16 @@ import com.example.data.model.ProviderType
 import com.example.data.model.SetupStatus
 import com.example.data.model.SupportedInstruments
 import com.example.data.model.TradePlan
+import com.example.data.model.MarketQuote
+import com.example.data.network.EconomicEvent
+import com.example.domain.engine.TradeLifecycleEngine
 import com.example.ui.components.BiasBadge
+import com.example.ui.components.CopyablePriceCell
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LoadingStateView
-import com.example.ui.components.MetricCell
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SetupStatusBadge
+import com.example.ui.components.SignalQuickActionRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.AmberWarn
@@ -76,6 +80,7 @@ import com.example.ui.theme.BearishRedMuted
 import com.example.ui.theme.BullishGreen
 import com.example.ui.theme.BullishGreenMuted
 import com.example.ui.theme.CyanInfo
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.ObsidianBorder
@@ -88,11 +93,14 @@ import com.example.ui.viewmodel.MarketUiState
 fun ScannerSignalsScreen(
     state: MarketUiState,
     watchlistSymbols: Set<String> = emptySet(),
+    defaultBalance: Double = 10_000.0,
+    defaultRiskPct: Double = 1.0,
     onRunScan: () -> Unit,
     onCheckWatchlist: () -> Unit = {},
     onToggleWatchlist: (String) -> Unit = {},
     onInspectSymbol: (String) -> Unit,
-    onLogSignalToJournal: (JournalTrade) -> Unit
+    onLogSignalToJournal: (JournalTrade) -> Unit,
+    onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit = { _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     var statusFilter by remember { mutableStateOf<SetupStatus?>(null) }
@@ -227,7 +235,17 @@ fun ScannerSignalsScreen(
                         }
                         if (plan != null) {
                             Spacer(Modifier.height(10.dp))
-                            SignalPlanGrid(sym, plan, mtf, onLogSignalToJournal)
+                            SignalPlanGrid(
+                                symbol = sym,
+                                plan = plan,
+                                mtf = mtf,
+                                quotes = state.quotes,
+                                calendarEvents = state.calendarEvents,
+                                defaultBalance = defaultBalance,
+                                defaultRiskPct = defaultRiskPct,
+                                onLogSignalToJournal = onLogSignalToJournal,
+                                onSendToRiskCalc = onSendToRiskCalc
+                            )
                         } else if (mtf.missingConditions.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -331,7 +349,12 @@ fun ScannerSignalsScreen(
                             symbol = activeMtf.symbol,
                             plan = activePlan,
                             mtf = activeMtf,
-                            onLogSignalToJournal = onLogSignalToJournal
+                            quotes = state.quotes,
+                            calendarEvents = state.calendarEvents,
+                            defaultBalance = defaultBalance,
+                            defaultRiskPct = defaultRiskPct,
+                            onLogSignalToJournal = onLogSignalToJournal,
+                            onSendToRiskCalc = onSendToRiskCalc
                         )
                     } else if (activeMtf.missingConditions.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
@@ -431,7 +454,12 @@ fun ScannerSignalsScreen(
                             symbol = row.instrument.symbol,
                             plan = plan,
                             mtf = mtf,
-                            onLogSignalToJournal = onLogSignalToJournal
+                            quotes = state.quotes,
+                            calendarEvents = state.calendarEvents,
+                            defaultBalance = defaultBalance,
+                            defaultRiskPct = defaultRiskPct,
+                            onLogSignalToJournal = onLogSignalToJournal,
+                            onSendToRiskCalc = onSendToRiskCalc
                         )
                     } else if (mtf.missingConditions.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
@@ -549,27 +577,72 @@ private fun SignalPlanGrid(
     symbol: String,
     plan: TradePlan,
     mtf: MtfAnalysisResult,
-    onLogSignalToJournal: (JournalTrade) -> Unit
+    quotes: Map<String, MarketQuote>,
+    calendarEvents: List<EconomicEvent>,
+    defaultBalance: Double,
+    defaultRiskPct: Double,
+    onLogSignalToJournal: (JournalTrade) -> Unit,
+    onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit
 ) {
     val entryZone = "${FormatUtils.formatPrice(plan.entryZoneLow, symbol)}–${FormatUtils.formatPrice(plan.entryZoneHigh, symbol)}"
+    val lotBadge = remember(symbol, plan, defaultBalance, defaultRiskPct, quotes) {
+        TradeLifecycleEngine.formatLotBadge(symbol, plan, defaultBalance, defaultRiskPct, quotes)
+    }
+    val newsWarn = remember(symbol, calendarEvents) {
+        TradeLifecycleEngine.findUpcomingNewsWarning(symbol, calendarEvents)
+    }
+    if (lotBadge != null || newsWarn != null || plan.spreadWarning != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (lotBadge != null) {
+                StatusPill(
+                    text = "Size: $lotBadge (${defaultRiskPct}%)",
+                    color = EmeraldPrimary,
+                    backgroundColor = EmeraldContainer
+                )
+            }
+            val warn = newsWarn ?: plan.spreadWarning
+            if (warn != null) {
+                Text(
+                    text = warn,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberWarn,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MetricCell("Entry", FormatUtils.formatPrice(plan.entryMid, symbol), Modifier.weight(1f))
-        MetricCell("Stop Loss (SL)", FormatUtils.formatPrice(plan.stopLoss, symbol), BearishRed, Modifier.weight(1f))
+        CopyablePriceCell("Entry", FormatUtils.formatPrice(plan.entryMid, symbol), GoldAccent, Modifier.weight(1f))
+        CopyablePriceCell("Stop Loss (SL)", FormatUtils.formatPrice(plan.stopLoss, symbol), BearishRed, Modifier.weight(1f), copyLabel = "SL")
     }
     Spacer(Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MetricCell("TP1 (${FormatUtils.formatRatio(plan.riskRewardTp1)})", FormatUtils.formatPrice(plan.takeProfit1, symbol), CyanInfo, Modifier.weight(1f))
-        MetricCell("TP2 (${FormatUtils.formatRatio(plan.riskRewardTp2)})", FormatUtils.formatPrice(plan.takeProfit2, symbol), BullishGreen, Modifier.weight(1f))
+        CopyablePriceCell("TP1 (${FormatUtils.formatRatio(plan.riskRewardTp1)})", FormatUtils.formatPrice(plan.takeProfit1, symbol), CyanInfo, Modifier.weight(1f), copyLabel = "TP1")
+        CopyablePriceCell("TP2 (${FormatUtils.formatRatio(plan.riskRewardTp2)})", FormatUtils.formatPrice(plan.takeProfit2, symbol), BullishGreen, Modifier.weight(1f), copyLabel = "TP2")
     }
     Spacer(Modifier.height(6.dp))
     Text(
-        text = "Zone: $entryZone · ${plan.evidence.firstOrNull() ?: ""}",
+        text = "Tap any price to copy · Zone: $entryZone · ${plan.evidence.firstOrNull() ?: ""}",
         style = MaterialTheme.typography.labelSmall,
         color = TextTertiary,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis
     )
     Spacer(Modifier.height(10.dp))
+    SignalQuickActionRow(
+        symbol = symbol,
+        plan = plan,
+        onSendToRiskCalc = {
+            onSendToRiskCalc(symbol, plan.direction, plan.entryMid, plan.stopLoss, plan.takeProfit2)
+        }
+    )
+    Spacer(Modifier.height(8.dp))
     OutlinedButton(
         onClick = {
             onLogSignalToJournal(

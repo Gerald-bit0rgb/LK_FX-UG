@@ -1,11 +1,15 @@
 package com.example
 
+import com.example.core.TradeCopyHelper
 import com.example.data.model.BreakMethod
 import com.example.data.model.Candle
+import com.example.data.model.FeedStatus
 import com.example.data.model.JournalTrade
 import com.example.data.model.MarketBias
+import com.example.data.model.MarketQuote
 import com.example.data.model.MitigationStatus
 import com.example.data.model.MtfConfig
+import com.example.data.model.ProviderType
 import com.example.data.model.RiskConfig
 import com.example.data.model.SetupStatus
 import com.example.data.model.SmcConfig
@@ -13,10 +17,14 @@ import com.example.data.model.StructureEventType
 import com.example.data.model.StructureTier
 import com.example.data.model.SwingType
 import com.example.data.model.Timeframe
+import com.example.data.model.TradePlan
+import com.example.data.network.EconomicEvent
 import com.example.domain.engine.JournalAnalytics
 import com.example.domain.engine.MtfEngine
 import com.example.domain.engine.SessionEngine
+import com.example.domain.engine.SignalMilestone
 import com.example.domain.engine.SmcEngine
+import com.example.domain.engine.TradeLifecycleEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -446,5 +454,116 @@ class LkFxEngineTest {
 
         val json = JournalAnalytics.exportJson(sample)
         assertTrue(json.contains("\"symbol\": \"BTCUSDT\""))
+    }
+
+    @Test
+    fun `fx quote conversion calculates accurate JPY cross-pair lot sizing and floating PnL`() {
+        val quotes = mapOf(
+            "USDJPY" to MarketQuote("USDJPY", price = 150.0, providerName = "Twelve Data", feedStatus = FeedStatus.LIVE),
+            "GBPUSD" to MarketQuote("GBPUSD", price = 1.25, providerName = "Twelve Data", feedStatus = FeedStatus.LIVE)
+        )
+        val jpyRate = JournalAnalytics.convertQuoteToUsdRate("JPY", quotes)
+        assertNotNull(jpyRate)
+        assertEquals(1.0 / 150.0, jpyRate!!, 0.00001)
+
+        val gbpRate = JournalAnalytics.convertQuoteToUsdRate("GBP", quotes)
+        assertEquals(1.25, gbpRate!!, 0.0001)
+
+        // Risk $100 on GBPJPY with 0.50 JPY stop distance (50 pips) at USDJPY = 150.0
+        // Units = 100 / (0.50 * (1/150)) = 30,000 -> 0.30 standard lots
+        val cfg = RiskConfig(accountBalance = 10_000.0, riskPercent = 1.0, minRiskReward = 2.0)
+        val sized = JournalAnalytics.calculatePositionSize(
+            config = cfg,
+            direction = MarketBias.BULLISH,
+            entry = 190.00,
+            stopLoss = 189.50,
+            takeProfit = 191.50,
+            contractSize = 100_000.0,
+            quoteIsUsd = false,
+            quoteToUsdRate = jpyRate
+        )
+        assertTrue(sized.valid)
+        assertEquals(0.30, sized.lots!!, 0.001)
+
+        // Floating PnL on open GBPJPY LONG 0.30 lots moving +1.00 JPY -> +$200 USD
+        val gbpjpyQuote = quotes + ("GBPJPY" to MarketQuote("GBPJPY", price = 191.00, providerName = "Twelve Data", feedStatus = FeedStatus.LIVE))
+        val openStatus = TradeLifecycleEngine.evaluateOpenTrade(
+            JournalTrade(
+                symbol = "GBPJPY",
+                direction = "LONG",
+                status = "OPEN",
+                entryPrice = 190.00,
+                stopLoss = 189.50,
+                takeProfit = 191.50,
+                positionSize = 0.30
+            ),
+            gbpjpyQuote
+        )
+        assertEquals(200.0, openStatus.floatingPnlUsd!!, 0.1)
+        assertEquals(2.0, openStatus.liveRMultiple!!, 0.01)
+        assertEquals("+2.0R (BE safe)", openStatus.milestoneLabel)
+    }
+
+    @Test
+    fun `mtf engine detects wide live spread and ATR volatility buffer`() {
+        val cfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1, minFvgPct = 0.01)
+        val bullSmc = SmcEngine.analyze("BTCUSDT", "H1", buildBullishSeries(), cfg)
+        assertTrue(bullSmc.atrValue > 0.0)
+
+        val wideSpreadQuote = MarketQuote(
+            symbol = "BTCUSDT",
+            price = 115.0,
+            bid = 112.0,
+            ask = 118.0,
+            spread = 6.0, // huge % of stop distance
+            providerName = "Binance Public",
+            feedStatus = FeedStatus.LIVE
+        )
+        val plan = MtfEngine.buildChartTradePlan("BTCUSDT", bullSmc, wideSpreadQuote)
+        assertNotNull(plan)
+        assertTrue(plan!!.atrBuffer > 0.0)
+        assertNotNull(plan.spreadWarning)
+        assertTrue(plan.spreadWarning!!.contains("Wide live spread"))
+    }
+
+    @Test
+    fun `trade lifecycle detects milestones and news countdown warnings`() {
+        val bullPlan = TradePlan(
+            symbol = "EURUSD",
+            direction = MarketBias.BULLISH,
+            entryZoneLow = 100.0,
+            entryZoneHigh = 102.0,
+            entryMid = 101.0,
+            stopLoss = 97.0,
+            takeProfit = 111.0,
+            takeProfit1 = 106.0,
+            takeProfit2 = 111.0,
+            riskReward = 2.5,
+            riskRewardTp1 = 1.25,
+            riskRewardTp2 = 2.5,
+            invalidationLevel = 97.0,
+            timeframe = "H1",
+            evidence = listOf("BOS + FVG"),
+            invalidationReason = "Close below 97.0"
+        )
+        assertEquals(SignalMilestone.ENTRY_TRIGGERED, TradeLifecycleEngine.evaluatePlanMilestone(bullPlan, 101.5))
+        assertEquals(SignalMilestone.TP1_HIT, TradeLifecycleEngine.evaluatePlanMilestone(bullPlan, 106.5))
+        assertEquals(SignalMilestone.TP2_HIT, TradeLifecycleEngine.evaluatePlanMilestone(bullPlan, 111.0))
+        assertEquals(SignalMilestone.SL_HIT, TradeLifecycleEngine.evaluatePlanMilestone(bullPlan, 96.8))
+        assertNull(TradeLifecycleEngine.evaluatePlanMilestone(bullPlan, 104.0))
+
+        val now = 1_780_000_000_000L
+        val events = listOf(
+            EconomicEvent("ev1", "NFP", "USD", "High", now + 25 * 60_000L, "180K", "175K"),
+            EconomicEvent("ev2", "CPI", "JPY", "Low", now + 10 * 60_000L, "2.1%", "2.0%")
+        )
+        val eurUsdWarn = TradeLifecycleEngine.findUpcomingNewsWarning("EURUSD", events, now)
+        assertNotNull(eurUsdWarn)
+        assertTrue(eurUsdWarn!!.contains("USD") && eurUsdWarn.contains("25m") && eurUsdWarn.contains("NFP"))
+        assertNull(TradeLifecycleEngine.findUpcomingNewsWarning("EURGBP", events, now))
+
+        val copiedText = TradeCopyHelper.formatFullSignal("EURUSD", bullPlan)
+        assertTrue(copiedText.contains("EURUSD BUY"))
+        assertTrue(copiedText.contains("TP1:") && copiedText.contains("TP2:"))
     }
 }

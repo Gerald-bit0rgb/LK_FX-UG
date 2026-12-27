@@ -21,8 +21,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import com.example.core.FormatUtils
+import com.example.core.TimeUtils
 import com.example.data.local.ChartOverlaySettings
 import com.example.data.model.Candle
 import com.example.data.model.DrawingType
@@ -33,15 +35,22 @@ import com.example.data.model.SessionLevelSet
 import com.example.data.model.SmcAnalysisResult
 import com.example.data.model.StructureEventType
 import com.example.data.model.StructureTier
-import com.example.data.model.SwingType
 import com.example.data.model.TradePlan
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
 import com.example.ui.theme.BullishGreen
+import com.example.ui.theme.ChartDrawBox
+import com.example.ui.theme.ChartFvgBear
+import com.example.ui.theme.ChartFvgBull
+import com.example.ui.theme.ChartSignalSl
+import com.example.ui.theme.ChartSignalTp2
+import com.example.ui.theme.ChartStructBear
+import com.example.ui.theme.ChartStructBull
 import com.example.ui.theme.CyanInfo
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianBorderSubtle
+import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletAi
 
 /**
@@ -49,7 +58,7 @@ import com.example.ui.theme.VioletAi
  * - Pinch zoom & horizontal pan
  * - Tap crosshair readout
  * - Volume histogram
- * - Deterministic SMC/ICT overlays (Swing H/L, HH/HL/LH/LL, BOS/CHOCH/MSS, FVGs with mitigation, Order Blocks, Liquidity, P/D equilibrium, Session levels)
+ * - Deterministic SMC/ICT overlays (BOS/CHOCH/MSS, FVGs with mitigation, Order Blocks, Equal Highs/Lows, P/D equilibrium, Session levels)
  * - Persistent user drawings (Horizontal Line, Trendline, Rectangle, Fibonacci retracement with 0..100% + golden zone)
  */
 @Composable
@@ -64,7 +73,11 @@ fun InteractiveCandlestickChart(
     onDrawingCreated: (type: DrawingType, price1: Double, time1: Long, price2: Double?, time2: Long?) -> Unit,
     onCrosshairCandle: (Candle?) -> Unit,
     modifier: Modifier = Modifier,
-    activeTradePlan: TradePlan? = null
+    activeTradePlan: TradePlan? = null,
+    tzId: String = TimeUtils.DEFAULT_TIMEZONE_ID,
+    isDailyOrHigher: Boolean = false,
+    bidPrice: Double? = null,
+    magnetSnap: Boolean = false
 ) {
     var visibleCount by remember(symbol, candles.size > 0) { mutableFloatStateOf(72f) }
     var scrollOffset by remember(symbol) { mutableFloatStateOf(0f) }
@@ -89,14 +102,14 @@ fun InteractiveCandlestickChart(
                     }
                 }
             }
-            .pointerInput(candles, activeDrawingTool, visibleCount, scrollOffset) {
+            .pointerInput(candles, activeDrawingTool, visibleCount, scrollOffset, magnetSnap) {
                 detectTapGestures { offset ->
                     if (candles.isEmpty()) return@detectTapGestures
                     val rightAxisW = 140f
                     val chartW = (size.width - rightAxisW).coerceAtLeast(100f)
                     val topPad = 24f
-                    val volReserve = if (overlays.showVolume) size.height * 0.16f else 18f
-                    val chartH = (size.height - topPad - volReserve - 16f).coerceAtLeast(80f)
+                    val volReserve = if (overlays.showVolume) size.height * 0.14f else 0f
+                    val chartH = (size.height - topPad - volReserve - 28f).coerceAtLeast(80f)
 
                     val vis = visibleCount.toInt().coerceIn(10, candles.size)
                     val endIdx = (candles.size - scrollOffset.toInt()).coerceIn(vis, candles.size)
@@ -111,7 +124,13 @@ fun InteractiveCandlestickChart(
                     val localIdx = ((offset.x / chartW) * slice.size).toInt().coerceIn(0, slice.lastIndex)
                     val absIdx = startIdx + localIdx
                     val candle = candles[absIdx]
-                    val tappedPrice = hi - ((offset.y - topPad) / chartH).coerceIn(0f, 1f) * (hi - lo)
+                    val rawTappedPrice = hi - ((offset.y - topPad) / chartH).coerceIn(0f, 1f) * (hi - lo)
+                    val tappedPrice = if (magnetSnap && activeDrawingTool != null) {
+                        listOf(candle.high, candle.low, candle.open, candle.close)
+                            .minByOrNull { kotlin.math.abs(it - rawTappedPrice) } ?: rawTappedPrice
+                    } else {
+                        rawTappedPrice
+                    }
 
                     if (activeDrawingTool != null) {
                         when (activeDrawingTool) {
@@ -154,7 +173,7 @@ fun InteractiveCandlestickChart(
             val rightAxisW = 140f
             val chartW = (size.width - rightAxisW).coerceAtLeast(100f)
             val topPad = 24f
-            val bottomPad = 16f
+            val bottomPad = 28f
             val volHeight = if (overlays.showVolume) size.height * 0.14f else 0f
             val chartH = (size.height - topPad - bottomPad - volHeight).coerceAtLeast(80f)
 
@@ -208,20 +227,20 @@ fun InteractiveCandlestickChart(
                 val highY = priceToY(pd.swingHigh).coerceIn(topPad, topPad + chartH)
                 val lowY = priceToY(pd.swingLow).coerceIn(topPad, topPad + chartH)
                 if (eqY > highY) {
-                    drawRect(BearishRed.copy(alpha = 0.045f), Offset(0f, highY), Size(chartW, eqY - highY))
+                    drawRect(VioletAi.copy(alpha = 0.045f), Offset(0f, highY), Size(chartW, eqY - highY))
                 }
                 if (lowY > eqY) {
-                    drawRect(BullishGreen.copy(alpha = 0.045f), Offset(0f, eqY), Size(chartW, lowY - eqY))
+                    drawRect(CyanInfo.copy(alpha = 0.045f), Offset(0f, eqY), Size(chartW, lowY - eqY))
                 }
                 if (eqY in topPad..(topPad + chartH)) {
                     drawLine(AmberWarn.copy(alpha = 0.55f), Offset(0f, eqY), Offset(chartW, eqY), strokeWidth = 1.5f, pathEffect = dashEffect)
-                    labelPaint.color = android.graphics.Color.parseColor("#F59E0B")
+                    labelPaint.color = AmberWarn.toArgb()
                     drawContext.canvas.nativeCanvas.drawText("EQ 50%", 10f, eqY - 6f, labelPaint)
-                    labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
+                    labelPaint.color = TextSecondary.toArgb()
                 }
             }
 
-            // Fair Value Gaps (FVG)
+            // Fair Value Gaps (FVG) — distinct teal/magenta colors so they never blend with candles
             if (overlays.showFvg && smc != null) {
                 smc.fvgs.takeLast(14).forEach { fvg ->
                     if (fvg.mitigation == MitigationStatus.MITIGATED) return@forEach
@@ -229,8 +248,8 @@ fun InteractiveCandlestickChart(
                     val yTop = priceToY(fvg.upper).coerceIn(topPad, topPad + chartH)
                     val yBot = priceToY(fvg.lower).coerceIn(topPad, topPad + chartH)
                     if (yBot - yTop < 2f) return@forEach
-                    val c = if (fvg.direction == MarketBias.BULLISH) BullishGreen else BearishRed
-                    val alpha = if (fvg.mitigation == MitigationStatus.PARTIAL) 0.09f else 0.17f
+                    val c = if (fvg.direction == MarketBias.BULLISH) ChartFvgBull else ChartFvgBear
+                    val alpha = if (fvg.mitigation == MitigationStatus.PARTIAL) 0.09f else 0.16f
                     drawRect(c.copy(alpha = alpha), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(12f), yBot - yTop))
                     drawRect(c.copy(alpha = 0.45f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(12f), yBot - yTop), style = Stroke(1f))
                 }
@@ -252,17 +271,20 @@ fun InteractiveCandlestickChart(
                 }
             }
 
-            // Liquidity Levels (BSL / SSL / EQH / EQL)
+            // Equal Liquidity Pools (EQH / EQL only — individual Swing High/Low lines & labels omitted)
             if (overlays.showLiquidity && smc != null) {
-                smc.liquidityLevels.take(6).forEach { lvl ->
-                    val y = priceToY(lvl.price)
-                    if (y !in topPad..(topPad + chartH)) return@forEach
-                    val color = if (lvl.side.name == "BUY_SIDE") GoldAccent else CyanInfo
-                    drawLine(color.copy(alpha = if (lvl.swept) 0.3f else 0.75f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1.3f, pathEffect = dashEffect)
-                    labelPaint.color = if (lvl.side.name == "BUY_SIDE") android.graphics.Color.parseColor("#F2C94C") else android.graphics.Color.parseColor("#38BDF8")
-                    drawContext.canvas.nativeCanvas.drawText(if (lvl.swept) "${lvl.label} (swept)" else lvl.label, 8f, y - 5f, labelPaint)
-                    labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
-                }
+                smc.liquidityLevels
+                    .filter { it.equalCount >= 2 && !it.label.startsWith("Swing ") }
+                    .take(4)
+                    .forEach { lvl ->
+                        val y = priceToY(lvl.price)
+                        if (y !in topPad..(topPad + chartH)) return@forEach
+                        val color = if (lvl.side.name == "BUY_SIDE") GoldAccent else CyanInfo
+                        drawLine(color.copy(alpha = if (lvl.swept) 0.3f else 0.75f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1.3f, pathEffect = dashEffect)
+                        labelPaint.color = if (lvl.side.name == "BUY_SIDE") android.graphics.Color.parseColor("#F2C94C") else android.graphics.Color.parseColor("#38BDF8")
+                        drawContext.canvas.nativeCanvas.drawText(if (lvl.swept) "${lvl.label} (swept)" else lvl.label, 8f, y - 5f, labelPaint)
+                        labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
+                    }
             }
 
             // Session High/Low & PDH/PDL Levels
@@ -311,7 +333,7 @@ fun InteractiveCandlestickChart(
                 drawRect(col, Offset(x - bodyWidth / 2f, yTop), Size(bodyWidth, bHeight))
             }
 
-            // Structure Events (BOS / CHOCH / MSS)
+            // Structure Events (BOS / CHOCH / MSS) — distinct blue/orange palette
             if (overlays.showStructure && smc != null) {
                 smc.structureEvents
                     .filter { it.tier == StructureTier.EXTERNAL && it.breakCandleIndex in startIdx until endIdx }
@@ -321,42 +343,30 @@ fun InteractiveCandlestickChart(
                         val x2 = absIdxToX(ev.breakCandleIndex).coerceIn(x1 + 10f, chartW)
                         val y = priceToY(ev.levelPrice)
                         if (y !in topPad..(topPad + chartH)) return@forEach
-                        val col = if (ev.direction == MarketBias.BULLISH) BullishGreen else BearishRed
+                        val col = if (ev.direction == MarketBias.BULLISH) ChartStructBull else ChartStructBear
                         drawLine(col, Offset(x1, y), Offset(x2, y), strokeWidth = 2f)
-                        labelPaint.color = if (ev.direction == MarketBias.BULLISH) android.graphics.Color.parseColor("#00E59B") else android.graphics.Color.parseColor("#FF4D6D")
+                        labelPaint.color = col.toArgb()
                         val tag = if (ev.type == StructureEventType.MSS) "MSS" else ev.type.label
                         drawContext.canvas.nativeCanvas.drawText(tag, (x1 + x2) / 2f - 20f, y - 6f, labelPaint)
-                        labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
+                        labelPaint.color = TextSecondary.toArgb()
                     }
             }
 
-            // Swing High / Low markers (HH, HL, LH, LL)
-            if (overlays.showSwings && smc != null) {
-                smc.externalSwings
-                    .filter { it.index in startIdx until endIdx }
-                    .forEach { sw ->
-                        val x = absIdxToX(sw.index)
-                        val y = priceToY(sw.price)
-                        val col = if (sw.type == SwingType.HIGH) BearishRed else BullishGreen
-                        drawCircle(if (sw.confirmed) col else col.copy(alpha = 0.4f), radius = if (sw.confirmed) 4f else 3f, center = Offset(x, y))
-                        sw.label?.let { lbl ->
-                            labelPaint.color = if (sw.type == SwingType.HIGH) android.graphics.Color.parseColor("#FF4D6D") else android.graphics.Color.parseColor("#00E59B")
-                            drawContext.canvas.nativeCanvas.drawText(lbl.short, x - 14f, if (sw.type == SwingType.HIGH) y - 10f else y + 24f, labelPaint)
-                            labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
-                        }
-                    }
-            }
-
-            // User Saved Drawings
+            // User Saved Drawings (always visually distinct from candle green/red)
             savedDrawings.forEach { d ->
-                val color = Color(d.colorHex)
+                val color = if (d.drawingType == DrawingType.RECTANGLE.name && d.colorHex == 0xFF00E59BL) {
+                    ChartDrawBox
+                } else {
+                    Color(d.colorHex)
+                }
                 when (d.drawingType) {
                     DrawingType.HORIZONTAL_LINE.name -> {
                         val y = priceToY(d.price1)
                         if (y in topPad..(topPad + chartH)) {
                             drawLine(color, Offset(0f, y), Offset(chartW, y), strokeWidth = 2.2f)
-                            labelPaint.color = android.graphics.Color.parseColor("#38BDF8")
+                            labelPaint.color = color.toArgb()
                             drawContext.canvas.nativeCanvas.drawText(d.label.ifBlank { FormatUtils.formatPrice(d.price1, symbol) }, 12f, y - 6f, labelPaint)
+                            labelPaint.color = TextSecondary.toArgb()
                         }
                     }
                     DrawingType.TRENDLINE.name -> {
@@ -372,7 +382,7 @@ fun InteractiveCandlestickChart(
                         val y1 = minOf(priceToY(d.price1), priceToY(p2))
                         val y2 = maxOf(priceToY(d.price1), priceToY(p2))
                         drawRect(color.copy(alpha = 0.14f), Offset(x1, y1), Size((x2 - x1).coerceAtLeast(8f), (y2 - y1).coerceAtLeast(4f)))
-                        drawRect(color, Offset(x1, y1), Size((x2 - x1).coerceAtLeast(8f), (y2 - y1).coerceAtLeast(4f)), style = Stroke(1.5f))
+                        drawRect(color, Offset(x1, y1), Size((x2 - x1).coerceAtLeast(8f), (y2 - y1).coerceAtLeast(4f)), style = Stroke(1.6f))
                     }
                     DrawingType.FIBONACCI.name -> {
                         val p2 = d.price2 ?: return@forEach
@@ -385,15 +395,16 @@ fun InteractiveCandlestickChart(
                             val y = priceToY(price)
                             if (y !in topPad..(topPad + chartH)) return@forEach
                             val fibCol = when {
-                                lvl in 0.618..0.786 -> AmberWarn
-                                lvl > 0.5 -> BearishRed
-                                lvl < 0.5 -> BullishGreen
-                                else -> GoldAccent
+                                lvl in 0.618..0.786 -> GoldAccent
+                                lvl > 0.5 -> VioletAi
+                                lvl < 0.5 -> CyanInfo
+                                else -> AmberWarn
                             }
-                            drawLine(fibCol.copy(alpha = 0.75f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1.4f, pathEffect = dashEffect)
-                            labelPaint.color = android.graphics.Color.parseColor("#EFF4FA")
+                            drawLine(fibCol.copy(alpha = 0.8f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1.4f, pathEffect = dashEffect)
+                            labelPaint.color = fibCol.toArgb()
                             drawContext.canvas.nativeCanvas.drawText("${String.format(java.util.Locale.US, "%.1f%%", lvl * 100)} (${FormatUtils.formatPrice(price, symbol)})", 10f, y - 4f, labelPaint)
                         }
+                        labelPaint.color = TextSecondary.toArgb()
                     }
                 }
             }
@@ -402,10 +413,10 @@ fun InteractiveCandlestickChart(
             activeTradePlan?.let { plan ->
                 val sidePrefix = if (plan.direction == MarketBias.BULLISH) "BUY" else "SELL"
                 val signalLevels = listOf(
-                    Triple("$sidePrefix ENTRY", plan.entryMid, GoldAccent to android.graphics.Color.parseColor("#F2C94C")),
-                    Triple("SL", plan.stopLoss, BearishRed to android.graphics.Color.parseColor("#FF4D6D")),
-                    Triple("TP1", plan.takeProfit1, CyanInfo to android.graphics.Color.parseColor("#38BDF8")),
-                    Triple("TP2", plan.takeProfit2, BullishGreen to android.graphics.Color.parseColor("#00E59B"))
+                    Triple("$sidePrefix ENTRY", plan.entryMid, GoldAccent to GoldAccent.toArgb()),
+                    Triple("SL", plan.stopLoss, ChartSignalSl to ChartSignalSl.toArgb()),
+                    Triple("TP1", plan.takeProfit1, CyanInfo to CyanInfo.toArgb()),
+                    Triple("TP2", plan.takeProfit2, ChartSignalTp2 to ChartSignalTp2.toArgb())
                 )
                 val pillBgPaint = Paint().apply {
                     color = android.graphics.Color.parseColor("#CC0B1118")
@@ -460,6 +471,14 @@ fun InteractiveCandlestickChart(
                 labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
             }
 
+            // Live Bid line (if distinct from last price)
+            bidPrice?.let { b ->
+                val by = priceToY(b)
+                if (by in topPad..(topPad + chartH) && kotlin.math.abs(b - slice.last().close) > 1e-8) {
+                    drawLine(CyanInfo.copy(alpha = 0.55f), Offset(0f, by), Offset(chartW, by), strokeWidth = 1f, pathEffect = dashEffect)
+                }
+            }
+
             // Live last price line
             val lastPrice = slice.last().close
             val lastY = priceToY(lastPrice).coerceIn(topPad, topPad + chartH)
@@ -468,6 +487,19 @@ fun InteractiveCandlestickChart(
             drawRect(liveCol, Offset(chartW + 2f, lastY - 16f), Size(rightAxisW - 6f, 32f))
             labelPaint.color = android.graphics.Color.parseColor("#022016")
             drawContext.canvas.nativeCanvas.drawText(FormatUtils.formatPrice(lastPrice, symbol), chartW + 8f, lastY + 8f, labelPaint)
+
+            // Bottom time axis labels
+            val axisY = size.height - 6f
+            drawLine(ObsidianBorderSubtle, Offset(0f, size.height - bottomPad), Offset(chartW, size.height - bottomPad), strokeWidth = 1f)
+            labelPaint.color = TextSecondary.toArgb()
+            val timeSlots = 4
+            for (slot in 0..timeSlots) {
+                val localIdx = ((slice.lastIndex * slot) / timeSlots).coerceIn(0, slice.lastIndex)
+                val ts = slice[localIdx].openTimeMs
+                val x = ((localIdx + 0.5f) * candleStep).coerceIn(6f, chartW - 68f)
+                val txt = if (isDailyOrHigher) TimeUtils.formatShortDate(ts, tzId) else TimeUtils.formatTimeOnly(ts, tzId)
+                drawContext.canvas.nativeCanvas.drawText(txt, x, axisY, labelPaint)
+            }
 
             // Pending 2-point drawing anchor
             pendingAnchor?.let { (p, t) ->

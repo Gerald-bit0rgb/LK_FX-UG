@@ -184,7 +184,8 @@ data class SmcAnalysisResult(
     val premiumDiscount: PremiumDiscountRange?,
     val displacements: List<DisplacementEvent>,
     val consolidation: Boolean,
-    val summaryExplanation: String
+    val summaryExplanation: String,
+    val atrValue: Double = 0.0
 ) {
     val latestBos: StructureEvent? get() = structureEvents.lastOrNull { it.type == StructureEventType.BOS }
     val latestChoch: StructureEvent? get() = structureEvents.lastOrNull { it.type == StructureEventType.CHOCH }

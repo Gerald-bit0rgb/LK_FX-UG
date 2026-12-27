@@ -44,6 +44,16 @@ data class NewsArticle(
     val category: String
 )
 
+data class EconomicEvent(
+    val id: String,
+    val title: String,
+    val country: String,
+    val impact: String,
+    val timestampMs: Long,
+    val forecast: String,
+    val previous: String
+)
+
 /**
  * Legitimate public market data service:
  * - Binance Public REST & WebSocket for real-time Crypto Spot + PAXGUSDT tokenized gold.
@@ -80,6 +90,8 @@ class MarketDataService {
     private val twelveDataQuoteTtlMs = 90_000L
     @Volatile private var lastTwelveDataQuoteFetchMs: Long = 0L
     private val twelveDataQuoteCache = ConcurrentHashMap<String, MarketQuote>()
+    @Volatile private var calendarCache: Pair<Long, List<EconomicEvent>>? = null
+    private val calendarTtlMs = 15 * 60_000L
 
     private fun resolveTwelveDataKey(): String? {
         val raw = BuildConfig.TWELVE_DATA_API_KEY.trim()
@@ -691,6 +703,63 @@ class MarketDataService {
             } catch (_: Exception) {
             }
         }
+        }
+    }
+
+    /**
+     * Fetches real weekly macro economic calendar from ForexFactory's public JSON endpoint
+     * with a 15-minute in-memory cache. Never fabricates events when unavailable.
+     */
+    suspend fun fetchEconomicCalendar(forceRefresh: Boolean = false): Result<List<EconomicEvent>> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = calendarCache
+        if (!forceRefresh && cached != null && (now - cached.first) < calendarTtlMs) {
+            return@withContext Result.success(cached.second)
+        }
+        try {
+            val req = Request.Builder()
+                .url("https://nfs.faireconomy.media/ff_calendar_thisweek.json")
+                .header("Accept", "application/json")
+                .header("User-Agent", "LK_FX-Android/1.0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (cached != null) return@withContext Result.success(cached.second)
+                    return@withContext Result.failure(IllegalStateException("Economic calendar HTTP ${resp.code}"))
+                }
+                val body = resp.body?.string().orEmpty()
+                val arr = JSONArray(body)
+                val out = ArrayList<EconomicEvent>(arr.length())
+                val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
+                val utcFallbackFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title").trim()
+                    val country = obj.optString("country").trim()
+                    val dateStr = obj.optString("date").trim()
+                    if (title.isEmpty() || dateStr.isEmpty()) continue
+                    val ts = runCatching { isoFmt.parse(dateStr)?.time }.getOrNull()
+                        ?: runCatching { utcFallbackFmt.parse(dateStr.take(19))?.time }.getOrNull()
+                        ?: continue
+                    out += EconomicEvent(
+                        id = "${country}_${ts}_${title.hashCode()}",
+                        title = title,
+                        country = country,
+                        impact = obj.optString("impact", "Low").trim(),
+                        timestampMs = ts,
+                        forecast = obj.optString("forecast", "").trim(),
+                        previous = obj.optString("previous", "").trim()
+                    )
+                }
+                val sorted = out.sortedBy { it.timestampMs }
+                calendarCache = now to sorted
+                Result.success(sorted)
+            }
+        } catch (e: Exception) {
+            if (cached != null) return@withContext Result.success(cached.second)
+            Result.failure(e)
         }
     }
 

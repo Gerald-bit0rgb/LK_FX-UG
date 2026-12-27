@@ -67,11 +67,13 @@ import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
 import com.example.data.model.JournalTrade
 import com.example.data.model.MarketBias
+import com.example.data.model.MarketQuote
 import com.example.data.model.RiskConfig
 import com.example.data.model.SupportedInstruments
 import com.example.domain.engine.JournalAnalytics
 import com.example.domain.engine.MtfEngine
 import com.example.domain.engine.PerformanceSummary
+import com.example.domain.engine.TradeLifecycleEngine
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.LoadingStateView
@@ -97,18 +99,29 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
 import com.example.ui.viewmodel.DataUiState
 
+data class RiskCalcPrefill(
+    val symbol: String,
+    val direction: MarketBias,
+    val entry: Double,
+    val stopLoss: Double,
+    val takeProfit: Double
+)
+
 @Composable
 fun JournalPerformanceScreen(
     tradesState: DataUiState<List<JournalTrade>>,
     performance: PerformanceSummary,
+    quotes: Map<String, MarketQuote> = emptyMap(),
     defaultBalance: Double,
     defaultRiskPct: Double,
     defaultMinRr: Double,
+    riskPrefill: RiskCalcPrefill? = null,
+    initialTab: Int = if (riskPrefill != null) 2 else 0,
     onAddTrade: (JournalTrade) -> Unit,
     onUpdateTrade: (String, Map<String, Any?>) -> Unit,
     onDeleteTrade: (String) -> Unit
 ) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember(initialTab, riskPrefill) { mutableIntStateOf(if (riskPrefill != null) 2 else initialTab) }
     var showAddDialog by remember { mutableStateOf(false) }
     var closingTrade by remember { mutableStateOf<JournalTrade?>(null) }
     val context = LocalContext.current
@@ -139,6 +152,7 @@ fun JournalPerformanceScreen(
             when (tab) {
                 0 -> JournalListTab(
                     tradesState = tradesState,
+                    quotes = quotes,
                     onExportCsv = {
                         val csv = JournalAnalytics.exportCsv(trades)
                         val share = Intent(Intent.ACTION_SEND).apply {
@@ -162,7 +176,7 @@ fun JournalPerformanceScreen(
                     onAddClick = { showAddDialog = true }
                 )
                 1 -> PerformanceAnalyticsTab(performance)
-                2 -> RiskCalculatorTab(defaultBalance, defaultRiskPct, defaultMinRr)
+                2 -> RiskCalculatorTab(defaultBalance, defaultRiskPct, defaultMinRr, quotes, riskPrefill)
             }
         }
     }
@@ -184,7 +198,8 @@ fun JournalPerformanceScreen(
             onConfirmClose = { exitPx, reason, lessons ->
                 val inst = SupportedInstruments.bySymbol(trade.symbol)
                 val contract = inst.contractSize ?: 1.0
-                val pnl = JournalAnalytics.calculatePnl(trade.direction, trade.entryPrice, exitPx, trade.positionSize, contract)
+                val rate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes) ?: 1.0
+                val pnl = JournalAnalytics.calculatePnl(trade.direction, trade.entryPrice, exitPx, trade.positionSize, contract, rate)
                 val rMult = JournalAnalytics.calculateRMultiple(trade.direction, trade.entryPrice, trade.stopLoss, exitPx)
                 val status = when {
                     pnl == null -> "BREAKEVEN"
@@ -213,6 +228,7 @@ fun JournalPerformanceScreen(
 @Composable
 private fun JournalListTab(
     tradesState: DataUiState<List<JournalTrade>>,
+    quotes: Map<String, MarketQuote>,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
     onCloseTrade: (JournalTrade) -> Unit,
@@ -267,16 +283,25 @@ private fun JournalListTab(
                             "OPEN" -> CyanContainer
                             else -> ObsidianSurfaceVariant
                         }
+                        val liveStatus = remember(t, quotes) {
+                            if (t.status == "OPEN") TradeLifecycleEngine.evaluateOpenTrade(t, quotes) else null
+                        }
                         TerminalCard {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("${t.symbol} · ${t.direction}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                                    Spacer(Modifier.width(8.dp))
                                     StatusPill(t.status, statusColor, statusBg)
+                                    liveStatus?.milestoneLabel?.let { hint ->
+                                        StatusPill(
+                                            text = hint,
+                                            color = if (hint.contains("SL")) BearishRed else BullishGreen,
+                                            backgroundColor = if (hint.contains("SL")) BearishRedMuted else BullishGreenMuted
+                                        )
+                                    }
                                 }
                                 IconButton(onClick = { onDeleteTrade(t.id) }) {
                                     Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete trade", tint = TextTertiary)
@@ -286,15 +311,23 @@ private fun JournalListTab(
                                 MetricCell("Entry", FormatUtils.formatPrice(t.entryPrice, t.symbol), Modifier.weight(1f))
                                 MetricCell("SL", FormatUtils.formatPrice(t.stopLoss, t.symbol), BearishRed, Modifier.weight(1f))
                                 MetricCell("TP", FormatUtils.formatPrice(t.takeProfit, t.symbol), BullishGreen, Modifier.weight(1f))
-                                MetricCell(
-                                    "P&L",
-                                    t.actualPnl?.let { FormatUtils.formatCurrency(it) } ?: "Open",
-                                    t.actualPnl?.let { if (it >= 0) BullishGreen else BearishRed } ?: TextSecondary,
-                                    Modifier.weight(1f)
-                                )
+                                val pnlValue = t.actualPnl ?: liveStatus?.floatingPnlUsd
+                                val pnlLabel = when {
+                                    t.actualPnl != null -> FormatUtils.formatCurrency(t.actualPnl)
+                                    liveStatus?.floatingPnlUsd != null -> "${FormatUtils.formatCurrency(liveStatus.floatingPnlUsd)}"
+                                    liveStatus?.liveRMultiple != null -> String.format(java.util.Locale.US, "%+.2fR", liveStatus.liveRMultiple)
+                                    else -> "Open"
+                                }
+                                val pnlCol = when {
+                                    pnlValue != null -> if (pnlValue >= 0) BullishGreen else BearishRed
+                                    liveStatus?.liveRMultiple != null -> if (liveStatus.liveRMultiple >= 0) BullishGreen else BearishRed
+                                    else -> TextSecondary
+                                }
+                                MetricCell(if (t.status == "OPEN") "Live P&L" else "P&L", pnlLabel, pnlCol, Modifier.weight(1f))
                             }
                             Spacer(Modifier.height(6.dp))
-                            Text("${t.strategy} · ${t.sessionName} · ${t.timeframe}", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                            val liveTag = liveStatus?.livePrice?.let { " · Live ${FormatUtils.formatPrice(it, t.symbol)}" }.orEmpty()
+                            Text("${t.strategy} · ${t.sessionName} · ${t.timeframe}$liveTag", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
                             if (t.setupNotes.isNotBlank()) {
                                 Text(t.setupNotes, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             }
@@ -410,17 +443,24 @@ private fun PerformanceAnalyticsTab(perf: PerformanceSummary) {
 }
 
 @Composable
-private fun RiskCalculatorTab(defaultBalance: Double, defaultRiskPct: Double, defaultMinRr: Double) {
-    var symbol by remember { mutableStateOf("BTCUSDT") }
-    var direction by remember { mutableStateOf(MarketBias.BULLISH) }
+private fun RiskCalculatorTab(
+    defaultBalance: Double,
+    defaultRiskPct: Double,
+    defaultMinRr: Double,
+    quotes: Map<String, MarketQuote> = emptyMap(),
+    prefill: RiskCalcPrefill? = null
+) {
+    var symbol by remember(prefill) { mutableStateOf(prefill?.symbol ?: "BTCUSDT") }
+    var direction by remember(prefill) { mutableStateOf(prefill?.direction ?: MarketBias.BULLISH) }
     var balance by remember { mutableStateOf(defaultBalance.toString()) }
     var riskPct by remember { mutableStateOf(defaultRiskPct.toString()) }
-    var entry by remember { mutableStateOf("") }
-    var sl by remember { mutableStateOf("") }
-    var tp by remember { mutableStateOf("") }
+    var entry by remember(prefill) { mutableStateOf(prefill?.let { FormatUtils.formatPrice(it.entry, it.symbol) } ?: "") }
+    var sl by remember(prefill) { mutableStateOf(prefill?.let { FormatUtils.formatPrice(it.stopLoss, it.symbol) } ?: "") }
+    var tp by remember(prefill) { mutableStateOf(prefill?.let { FormatUtils.formatPrice(it.takeProfit, it.symbol) } ?: "") }
 
     val inst = SupportedInstruments.bySymbol(symbol)
     val quoteIsUsd = inst.quoteCurrency in setOf("USD", "USDT")
+    val convRate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes)
     val result = JournalAnalytics.calculatePositionSize(
         config = RiskConfig(
             accountBalance = balance.toDoubleOrNull() ?: 0.0,
@@ -432,7 +472,8 @@ private fun RiskCalculatorTab(defaultBalance: Double, defaultRiskPct: Double, de
         stopLoss = sl.toDoubleOrNull() ?: 0.0,
         takeProfit = tp.toDoubleOrNull(),
         contractSize = inst.contractSize,
-        quoteIsUsd = quoteIsUsd
+        quoteIsUsd = quoteIsUsd,
+        quoteToUsdRate = convRate
     )
 
     Column(
@@ -449,7 +490,7 @@ private fun RiskCalculatorTab(defaultBalance: Double, defaultRiskPct: Double, de
                 FilterChip(selected = direction == MarketBias.BULLISH, onClick = { direction = MarketBias.BULLISH }, label = { Text("LONG") }, modifier = Modifier.height(48.dp))
                 FilterChip(selected = direction == MarketBias.BEARISH, onClick = { direction = MarketBias.BEARISH }, label = { Text("SHORT") }, modifier = Modifier.height(48.dp))
             }
-            OutlinedTextField(value = symbol, onValueChange = { symbol = it.uppercase() }, label = { Text("Symbol (e.g. BTCUSDT, EURUSD)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = symbol, onValueChange = { symbol = it.uppercase() }, label = { Text("Symbol (e.g. BTCUSDT, EURUSD, GBPJPY)") }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = balance, onValueChange = { balance = it }, label = { Text("Balance ($)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
                 OutlinedTextField(value = riskPct, onValueChange = { riskPct = it }, label = { Text("Risk (%)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
@@ -462,7 +503,7 @@ private fun RiskCalculatorTab(defaultBalance: Double, defaultRiskPct: Double, de
         }
 
         TerminalCard {
-            Text("Theoretical Calculation", style = MaterialTheme.typography.titleMedium)
+            Text("MT5 Position Sizing", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MetricCell("Risk ($)", FormatUtils.formatCurrency(result.riskAmount), BearishRed, Modifier.weight(1f))
@@ -471,8 +512,16 @@ private fun RiskCalculatorTab(defaultBalance: Double, defaultRiskPct: Double, de
             }
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricCell("Lots", result.lots?.let { String.format(java.util.Locale.US, "%.4f", it) } ?: "N/A", Modifier.weight(1f))
+                MetricCell("MT5 Lots", result.lots?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "N/A", CyanInfo, Modifier.weight(1f))
                 MetricCell("Est Reward", result.potentialReward?.let { FormatUtils.formatCurrency(it) } ?: "N/A", BullishGreen, Modifier.weight(1f))
+            }
+            if (!quoteIsUsd && convRate != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Live conversion: 1 ${inst.quoteCurrency} = ${String.format(java.util.Locale.US, "%.5f", convRate)} USD",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyanInfo
+                )
             }
             if (result.warnings.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))

@@ -140,7 +140,8 @@ object SmcEngine {
             premiumDiscount = premiumDiscount,
             displacements = displacements,
             consolidation = consolidation,
-            summaryExplanation = summary
+            summaryExplanation = summary,
+            atrValue = atrSeries.lastOrNull() ?: 0.0
         )
     }
 

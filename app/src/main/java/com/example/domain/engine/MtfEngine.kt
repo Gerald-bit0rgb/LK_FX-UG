@@ -1,7 +1,9 @@
 package com.example.domain.engine
 
 import com.example.core.FormatUtils
+import com.example.data.model.FeedStatus
 import com.example.data.model.MarketBias
+import com.example.data.model.MarketQuote
 import com.example.data.model.MitigationStatus
 import com.example.data.model.MtfAnalysisResult
 import com.example.data.model.MtfConfig
@@ -28,7 +30,8 @@ object MtfEngine {
         dtf: SmcAnalysisResult,
         mtf: SmcAnalysisResult,
         etf: SmcAnalysisResult,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        quote: MarketQuote? = null
     ): MtfAnalysisResult {
         val primaryBias = dtf.bias
         val directional = primaryBias == MarketBias.BULLISH || primaryBias == MarketBias.BEARISH
@@ -117,8 +120,8 @@ object MtfEngine {
             required = config.requireEtfConfirmation
         )
 
-        // Trade Plan calculation from REAL chart levels only
-        val plan = if (directional) buildTradePlan(symbol, primaryBias, config, dtf, mtf, etf) else null
+        // Trade Plan calculation from REAL chart levels only (with ATR buffer + live spread guard)
+        val plan = if (directional) buildTradePlan(symbol, primaryBias, config, dtf, mtf, etf, quote) else null
         val rrOk = plan != null && plan.riskReward >= config.minRiskReward
         checks += ValidationCheck(
             "Minimum R:R (${FormatUtils.formatRatio(config.minRiskReward)})",
@@ -194,7 +197,8 @@ object MtfEngine {
      */
     fun buildChartTradePlan(
         symbol: String,
-        smc: SmcAnalysisResult
+        smc: SmcAnalysisResult,
+        quote: MarketQuote? = null
     ): TradePlan? {
         if (smc.bias != MarketBias.BULLISH && smc.bias != MarketBias.BEARISH) return null
         return buildTradePlan(
@@ -203,8 +207,38 @@ object MtfEngine {
             config = MtfConfig(),
             dtf = smc,
             mtf = smc,
-            etf = smc
+            etf = smc,
+            quote = quote
         )?.copy(timeframe = smc.timeframe)
+    }
+
+    private fun computeVolatilityBuffer(
+        etf: SmcAnalysisResult,
+        mtf: SmcAnalysisResult,
+        entryMid: Double,
+        quote: MarketQuote?
+    ): Double {
+        val atr = etf.atrValue.takeIf { it > 0.0 } ?: mtf.atrValue
+        val atrBuf = if (atr > 0.0) {
+            (atr * 0.35).coerceIn(entryMid * 0.0002, entryMid * 0.015)
+        } else {
+            entryMid * 0.0012
+        }
+        val spreadBuf = (quote?.spread ?: 0.0).coerceAtLeast(0.0) * 1.25
+        return maxOf(atrBuf, spreadBuf)
+    }
+
+    private fun evaluateSpreadWarning(symbol: String, risk: Double, quote: MarketQuote?): String? {
+        if (quote == null) return null
+        if (quote.feedStatus == FeedStatus.DELAYED) {
+            return "Market closed or delayed reference quote — verify live broker spread before entry."
+        }
+        val spread = quote.spread ?: return null
+        if (spread > 0.0 && risk > 0.0 && spread > risk * 0.25) {
+            val pct = (spread / risk * 100.0).toInt()
+            return "Wide live spread (${FormatUtils.formatPrice(spread, symbol)}, ~$pct% of stop distance)."
+        }
+        return null
     }
 
     private fun buildTradePlan(
@@ -213,7 +247,8 @@ object MtfEngine {
         config: MtfConfig,
         dtf: SmcAnalysisResult,
         mtf: SmcAnalysisResult,
-        etf: SmcAnalysisResult
+        etf: SmcAnalysisResult,
+        quote: MarketQuote? = null
     ): TradePlan? {
         val currentPrice = etf.currentPrice
         if (currentPrice <= 0.0) return null
@@ -231,9 +266,11 @@ object MtfEngine {
             val entryHigh = maxOf(rawLow, rawHigh)
             val entryMid = (entryLow + entryHigh) / 2.0
 
+            val buffer = computeVolatilityBuffer(etf, mtf, entryMid, quote)
             val swingStop = etf.lastConfirmedSwingLow?.price ?: mtf.lastConfirmedSwingLow?.price ?: entryLow
-            val stopLoss = minOf(swingStop, entryLow) * 0.9985
+            val stopLoss = (minOf(swingStop, entryLow) - buffer).coerceAtLeast(entryMid * 0.02)
             val risk = (entryMid - stopLoss).takeIf { it > 0.0 } ?: return null
+            val spreadWarn = evaluateSpreadWarning(symbol, risk, quote)
 
             val structuralHighs = buildList {
                 dtf.lastConfirmedSwingHigh?.price?.let(::add)
@@ -261,6 +298,9 @@ object MtfEngine {
             etf.structureEvents.lastOrNull { it.direction == MarketBias.BULLISH && it.tier == StructureTier.EXTERNAL }?.let {
                 evidence += "${it.type.label} on ${it.timeframe} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}"
             }
+            if (etf.atrValue > 0.0) {
+                evidence += "ATR SL buffer: ${FormatUtils.formatPrice(buffer, symbol)}"
+            }
             if (structuralHighs.isEmpty()) {
                 evidence += "Breakout extension 1.5R / 3.0R"
             }
@@ -282,7 +322,9 @@ object MtfEngine {
                 invalidationLevel = stopLoss,
                 timeframe = config.entryTf.code,
                 evidence = evidence,
-                invalidationReason = "Candle close below protected swing low (${FormatUtils.formatPrice(stopLoss, symbol)}) invalidates bullish thesis."
+                invalidationReason = "Candle close below protected swing low (${FormatUtils.formatPrice(stopLoss, symbol)}) invalidates bullish thesis.",
+                atrBuffer = buffer,
+                spreadWarning = spreadWarn
             )
         } else {
             val poiFvg = (etf.unmitigatedFvgs + mtf.unmitigatedFvgs)
@@ -296,9 +338,11 @@ object MtfEngine {
             val entryHigh = maxOf(rawLow, rawHigh)
             val entryMid = (entryLow + entryHigh) / 2.0
 
+            val buffer = computeVolatilityBuffer(etf, mtf, entryMid, quote)
             val swingStop = etf.lastConfirmedSwingHigh?.price ?: mtf.lastConfirmedSwingHigh?.price ?: entryHigh
-            val stopLoss = maxOf(swingStop, entryHigh) * 1.0015
+            val stopLoss = maxOf(swingStop, entryHigh) + buffer
             val risk = (stopLoss - entryMid).takeIf { it > 0.0 } ?: return null
+            val spreadWarn = evaluateSpreadWarning(symbol, risk, quote)
 
             val structuralLows = buildList {
                 dtf.lastConfirmedSwingLow?.price?.let(::add)
@@ -326,6 +370,9 @@ object MtfEngine {
             etf.structureEvents.lastOrNull { it.direction == MarketBias.BEARISH && it.tier == StructureTier.EXTERNAL }?.let {
                 evidence += "${it.type.label} on ${it.timeframe} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}"
             }
+            if (etf.atrValue > 0.0) {
+                evidence += "ATR SL buffer: ${FormatUtils.formatPrice(buffer, symbol)}"
+            }
             if (structuralLows.isEmpty()) {
                 evidence += "Breakout extension 1.5R / 3.0R"
             }
@@ -347,7 +394,9 @@ object MtfEngine {
                 invalidationLevel = stopLoss,
                 timeframe = config.entryTf.code,
                 evidence = evidence,
-                invalidationReason = "Candle close above protected swing high (${FormatUtils.formatPrice(stopLoss, symbol)}) invalidates bearish thesis."
+                invalidationReason = "Candle close above protected swing high (${FormatUtils.formatPrice(stopLoss, symbol)}) invalidates bearish thesis.",
+                atrBuffer = buffer,
+                spreadWarning = spreadWarn
             )
         }
     }
