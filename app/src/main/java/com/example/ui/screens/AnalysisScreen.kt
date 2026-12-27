@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
 import com.example.core.TimeUtils
@@ -328,21 +331,23 @@ private fun AiReportsTab(
                     Button(
                         onClick = { onRunAi(false) },
                         enabled = !state.aiRunning,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
                         modifier = Modifier.weight(1f).height(48.dp).testTag("run_gemini_analysis"),
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald)
                     ) {
                         Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Analyze (Gemini)")
+                        Text("Analyze (Gemini)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
                         onClick = { onRunAi(true) },
                         enabled = !state.aiRunning,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
                         modifier = Modifier.weight(1f).height(48.dp).testTag("compare_all_ai")
                     ) {
                         Icon(Icons.Outlined.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Compare All")
+                        Text("Compare All", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -390,52 +395,63 @@ private fun AiReportsTab(
 private fun AiReportCard(report: AiAnalysisReport, onSave: () -> Unit) {
     TerminalCard(borderColor = if (report.disagreesWithEngine) AmberWarn.copy(alpha = 0.6f) else VioletAi.copy(alpha = 0.4f)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(report.providerName, style = MaterialTheme.typography.titleMedium)
-                Text("${report.modelName} · ${report.executionTimeMs}ms", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                Spacer(Modifier.height(2.dp))
+                Text("${report.modelName} · ${report.executionTimeMs}ms", style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Spacer(Modifier.width(8.dp))
             StatusPill(report.marketDirection, VioletAi, VioletContainer)
         }
         if (report.disagreesWithEngine) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(AmberContainer, RoundedCornerShape(8.dp))
-                    .padding(8.dp),
+                    .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = AmberWarn, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(report.engineComparisonNote, style = MaterialTheme.typography.labelSmall, color = AmberWarn)
+                Spacer(Modifier.width(8.dp))
+                Text(report.engineComparisonNote, style = MaterialTheme.typography.bodySmall, color = AmberWarn)
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Text(report.explanation, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MetricCell("Stance", report.tradeDirection, Modifier.weight(1f))
             MetricCell("Entry", report.entryRegion, Modifier.weight(1f))
             MetricCell("R:R", report.riskReward, CyanInfo, Modifier.weight(0.7f))
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Text("Confidence: ${report.confidenceAssessment}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         if (report.supportingEvidence.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Text("Supporting Evidence", style = MaterialTheme.typography.labelLarge, color = BullishGreen)
-            report.supportingEvidence.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+            Spacer(Modifier.height(4.dp))
+            report.supportingEvidence.forEach {
+                Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(bottom = 3.dp))
+            }
         }
         if (report.missingConfirmations.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Text("Missing Confirmations", style = MaterialTheme.typography.labelLarge, color = AmberWarn)
-            report.missingConfirmations.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+            Spacer(Modifier.height(4.dp))
+            report.missingConfirmations.forEach {
+                Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(bottom = 3.dp))
+            }
         }
         if (report.invalidatingConditions.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Text("Invalidation", style = MaterialTheme.typography.labelLarge, color = BearishRed)
-            report.invalidatingConditions.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+            Spacer(Modifier.height(4.dp))
+            report.invalidatingConditions.forEach {
+                Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(bottom = 3.dp))
+            }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         OutlinedButton(onClick = onSave, modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -474,9 +490,17 @@ private fun ChartChatTab(
                         ).forEach { prompt ->
                             OutlinedButton(
                                 onClick = { onSendChat(prompt) },
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(48.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 48.dp)
                             ) {
-                                Text(prompt, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                Text(
+                                    text = prompt,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Start,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }

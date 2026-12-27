@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
 import com.example.data.model.JournalTrade
@@ -69,7 +70,7 @@ fun ScannerSignalsScreen(
         item {
             SectionHeader(
                 title = "Market Scanner & Signals",
-                subtitle = "Live Binance instruments scanned with ${state.mtfConfig.directionTf.code}→${state.mtfConfig.middleTf.code}→${state.mtfConfig.entryTf.code}"
+                subtitle = "Live Binance, Deriv & FX scanned with ${state.mtfConfig.directionTf.code}→${state.mtfConfig.middleTf.code}→${state.mtfConfig.entryTf.code}"
             )
             Spacer(Modifier.height(10.dp))
             Button(
@@ -132,14 +133,18 @@ fun ScannerSignalsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(row.instrument.symbol, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(2.dp))
                             Text(
                                 "Price: ${FormatUtils.formatPrice(row.quote?.price, row.instrument.symbol)} · ${row.instrument.provider.displayName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextTertiary
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(Modifier.width(8.dp))
                         SetupStatusBadge(mtf.status)
                     }
                     Spacer(Modifier.height(8.dp))
@@ -182,10 +187,10 @@ fun ScannerSignalsScreen(
                             },
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
-                            Text("Send Setup to Trading Journal")
+                            Text("Send Setup to Trading Journal", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     } else if (mtf.missingConditions.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text(
                             "Missing: ${mtf.missingConditions.first()}",
                             style = MaterialTheme.typography.bodySmall,

@@ -193,11 +193,14 @@ fun ChartScreen(
                     style = MonoPriceSmall,
                     color = TextSecondary,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
             } else {
-                Text("No candle data", style = MonoPriceSmall, color = TextTertiary)
+                Text("No candle data", style = MonoPriceSmall, color = TextTertiary, modifier = Modifier.weight(1f))
             }
+            Spacer(Modifier.width(8.dp))
             state.smcResult?.let { BiasBadge(it.bias) }
         }
 

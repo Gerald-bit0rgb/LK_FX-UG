@@ -183,17 +183,22 @@ fun CalendarAndNewsScreen(state: MarketUiState, onRefreshNews: () -> Unit) {
             }
             else -> items(state.news, key = { it.id }) { article ->
                 TerminalCard {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         StatusPill(article.category, CyanInfo, CyanContainer)
-                        Text(article.publishedText.take(20), style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(article.publishedText.take(20), style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1)
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(article.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                     if (article.summary.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(article.summary, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        Text(article.summary, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(10.dp))
                     if (article.link.startsWith("https://")) {
                         OutlinedButton(
                             onClick = {
@@ -203,7 +208,7 @@ fun CalendarAndNewsScreen(state: MarketUiState, onRefreshNews: () -> Unit) {
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Read Source (${article.source})")
+                            Text("Read Source (${article.source})", maxLines = 1)
                         }
                     }
                 }

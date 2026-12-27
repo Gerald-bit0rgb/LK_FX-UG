@@ -10,7 +10,14 @@ object FormatUtils {
             upper.contains("JPY") -> 3
             upper.contains("XAU") || upper.contains("PAXG") -> 2
             upper.contains("XAG") -> 3
-            upper in setOf("EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDCAD", "USDCHF") -> 5
+            upper in setOf("V75", "V50", "BOOM1000", "CRASH1000", "BOOM500", "CRASH500") -> 4
+            upper in setOf("V25", "V10") -> 3
+            upper in setOf("V100", "V75_1S", "V100_1S") -> 2
+            upper == "STEP" -> 1
+            upper in setOf(
+                "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDCAD", "USDCHF",
+                "EURGBP", "EURCHF", "EURAUD", "GBPAUD", "AUDCAD", "AUDNZD", "GBPCHF"
+            ) -> 5
             upper.endsWith("USDT") -> when {
                 upper.startsWith("BTC") || upper.startsWith("ETH") || upper.startsWith("BNB") -> 2
                 upper.startsWith("SOL") -> 2

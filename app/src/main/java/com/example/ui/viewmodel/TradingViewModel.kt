@@ -201,7 +201,7 @@ class TradingViewModel(
     }
 
     private fun startLiveWebSocket(inst: Instrument, tf: Timeframe) {
-        if (inst.provider != ProviderType.BINANCE_PUBLIC) return
+        if (inst.provider != ProviderType.BINANCE_PUBLIC && inst.provider != ProviderType.DERIV_PUBLIC) return
         wsJob?.cancel()
         wsJob = viewModelScope.launch {
             marketService.streamLiveCandle(inst, tf).collect { live ->
@@ -243,7 +243,10 @@ class TradingViewModel(
     fun runMtfAnalysis() {
         val inst = _state.value.selectedInstrument
         val cfg = _state.value.mtfConfig
-        if (inst.provider != ProviderType.BINANCE_PUBLIC && inst.provider != ProviderType.TWELVE_DATA) {
+        if (inst.provider != ProviderType.BINANCE_PUBLIC &&
+            inst.provider != ProviderType.TWELVE_DATA &&
+            inst.provider != ProviderType.DERIV_PUBLIC
+        ) {
             _state.update {
                 it.copy(
                     mtfLoading = false,

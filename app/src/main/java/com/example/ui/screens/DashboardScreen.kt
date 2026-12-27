@@ -32,9 +32,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
 import com.example.core.TimeUtils
@@ -95,6 +102,11 @@ fun DashboardScreen(
     val smc = state.smcResult
     val mtf = state.mtfResult
     val overlaps = SessionEngine.activeOverlaps(state.sessions)
+    var selectedFilter by remember { mutableStateOf<AssetClass?>(null) }
+    val filteredInstruments = remember(selectedFilter) {
+        if (selectedFilter == null) SupportedInstruments.list
+        else SupportedInstruments.list.filter { it.assetClass == selectedFilter }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -293,7 +305,14 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Market Structure (${state.selectedTimeframe.code})", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Market Structure (${state.selectedTimeframe.code})",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
                     smc?.let { BiasBadge(it.bias) }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -351,12 +370,15 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = VioletAi, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("MTF & Gemini AI Status", style = MaterialTheme.typography.titleMedium)
+                        Text("MTF & Gemini AI Status", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (mtf != null) SetupStatusBadge(mtf.status)
+                    if (mtf != null) {
+                        Spacer(Modifier.width(8.dp))
+                        SetupStatusBadge(mtf.status)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 val latestAi = state.aiResults.firstOrNull { it.success }?.report
@@ -376,34 +398,42 @@ fun DashboardScreen(
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TerminalCard(modifier = Modifier.weight(1f), onClick = onOpenJournal) {
-                    Text("JOURNAL", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Text("JOURNAL", style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1)
                     Spacer(Modifier.height(4.dp))
-                    Text("${performance.totalTrades}", style = MonoPriceMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text("${performance.totalTrades}", style = MonoPriceMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = performance.winRate?.let { "WR ${String.format(java.util.Locale.US, "%.0f%%", it)}" } ?: "No closed trades",
+                        text = performance.winRate?.let { "WR ${String.format(java.util.Locale.US, "%.0f%%", it)}" } ?: "0 closed",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 TerminalCard(modifier = Modifier.weight(1f), onClick = onOpenJournal) {
-                    Text("NET P&L", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Text("NET P&L", style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         if (performance.closedTrades == 0) "$0.00" else FormatUtils.formatCurrency(performance.netPnl),
                         style = MonoPriceMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         color = when {
                             performance.netPnl > 0 -> BullishGreen
                             performance.netPnl < 0 -> BearishRed
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                     )
-                    Text("${performance.openTrades} open", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Spacer(Modifier.height(2.dp))
+                    Text("${performance.openTrades} open", style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1)
                 }
                 TerminalCard(modifier = Modifier.weight(1f), onClick = onOpenAlerts) {
-                    Text("ALERTS", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Text("ALERTS", style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1)
                     Spacer(Modifier.height(4.dp))
-                    Text("$activeAlertsCount", style = MonoPriceMedium, color = GoldAccent)
-                    Text("$unreadNotifsCount unread", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text("$activeAlertsCount", style = MonoPriceMedium, color = GoldAccent, maxLines = 1)
+                    Spacer(Modifier.height(2.dp))
+                    Text("$unreadNotifsCount unread", style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1)
                 }
             }
         }
@@ -452,8 +482,42 @@ fun DashboardScreen(
             }
         }
 
+        // Asset class filter chips (All / Deriv / Forex / Crypto / Metals / Indices)
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedFilter == null,
+                    onClick = { selectedFilter = null },
+                    label = { Text("All (${SupportedInstruments.list.size})") },
+                    modifier = Modifier.height(48.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = EmeraldContainer,
+                        selectedLabelColor = EmeraldPrimary
+                    )
+                )
+                listOf(AssetClass.DERIV, AssetClass.FOREX, AssetClass.CRYPTO, AssetClass.METALS, AssetClass.INDICES).forEach { cat ->
+                    val count = SupportedInstruments.list.count { it.assetClass == cat }
+                    FilterChip(
+                        selected = selectedFilter == cat,
+                        onClick = { selectedFilter = if (selectedFilter == cat) null else cat },
+                        label = { Text("${cat.label} ($count)") },
+                        modifier = Modifier.height(48.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = EmeraldContainer,
+                            selectedLabelColor = EmeraldPrimary
+                        )
+                    )
+                }
+            }
+        }
+
         // Full market table grouped honestly
-        items(SupportedInstruments.list, key = { it.symbol }) { inst ->
+        items(filteredInstruments, key = { it.symbol }) { inst ->
             val q: MarketQuote? = state.quotes[inst.symbol]
             val selected = inst.symbol == state.selectedSymbol
             Row(
@@ -463,33 +527,43 @@ fun DashboardScreen(
                     .background(if (selected) EmeraldContainer.copy(alpha = 0.5f) else ObsidianSurface)
                     .border(1.dp, if (selected) EmeraldPrimary.copy(alpha = 0.5f) else ObsidianBorder, RoundedCornerShape(12.dp))
                     .clickable { onSelectSymbol(inst.symbol) }
-                    .padding(12.dp),
+                    .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(inst.symbol, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                        Spacer(Modifier.width(6.dp))
-                        StatusPill(inst.assetClass.label, if (inst.assetClass == AssetClass.METALS) GoldAccent else TextSecondary, ObsidianSurfaceVariant)
+                        Spacer(Modifier.width(8.dp))
+                        val pillColor = when (inst.assetClass) {
+                            AssetClass.METALS -> GoldAccent
+                            AssetClass.DERIV -> CyanInfo
+                            AssetClass.FOREX -> EmeraldPrimary
+                            else -> TextSecondary
+                        }
+                        StatusPill(inst.assetClass.label, pillColor, ObsidianSurfaceVariant)
                     }
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = if (q?.feedStatus == FeedStatus.ERROR && !q.statusDetail.isNullOrBlank()) {
                             q.statusDetail
                         } else {
                             "${inst.provider.displayName}" + (if (inst.note != null) " · ${inst.note}" else "")
                         },
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = if (q?.feedStatus == FeedStatus.ERROR) AmberWarn else TextTertiary,
-                        maxLines = 2
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(12.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = if (q?.price != null) FormatUtils.formatPrice(q.price, inst.symbol) else "N/A",
                         style = MonoPriceMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    Spacer(Modifier.height(4.dp))
                     FeedStatusBadge(q?.feedStatus ?: FeedStatus.UNAVAILABLE)
                 }
             }

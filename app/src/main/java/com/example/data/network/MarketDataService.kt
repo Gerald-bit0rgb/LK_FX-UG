@@ -2,6 +2,7 @@ package com.example.data.network
 
 import android.util.Log
 import com.example.BuildConfig
+import com.example.data.model.AssetClass
 import com.example.data.model.Candle
 import com.example.data.model.FeedStatus
 import com.example.data.model.Instrument
@@ -57,6 +58,8 @@ class MarketDataService {
         .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val derivClient = DerivMarketClient(client)
 
     private val binanceRestHosts = listOf(
         "https://data-api.binance.vision",
@@ -237,69 +240,76 @@ class MarketDataService {
             }
         }
 
-        // 2. Frankfurter ECB Daily FX reference rates
-        val fxSymbols = listOf("EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "USDCAD")
-        var fxError: String? = null
-        var fxOk = false
-        for (baseUrl in frankfurterUrls) {
-            try {
-                val queryUrl = if (baseUrl.contains("frankfurter.dev")) {
-                    "$baseUrl/latest?base=USD&symbols=EUR,GBP,JPY,CHF,AUD,CAD,NZD"
-                } else {
-                    "$baseUrl/latest?from=USD&to=EUR,GBP,JPY,CHF,AUD,CAD,NZD"
-                }
-                val req = Request.Builder()
-                    .url(queryUrl)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "LK_FX-Android/1.0")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val obj = JSONObject(resp.body?.string().orEmpty())
-                        val rates = obj.getJSONObject("rates")
-                        val dateStr = obj.optString("date", "")
-                        val fxPairs = mapOf(
-                            "EURUSD" to rates.optDouble("EUR").let { if (!it.isNaN() && it > 0) 1.0 / it else null },
-                            "GBPUSD" to rates.optDouble("GBP").let { if (!it.isNaN() && it > 0) 1.0 / it else null },
-                            "AUDUSD" to rates.optDouble("AUD").let { if (!it.isNaN() && it > 0) 1.0 / it else null },
-                            "NZDUSD" to rates.optDouble("NZD").let { if (!it.isNaN() && it > 0) 1.0 / it else null },
-                            "USDJPY" to rates.optDouble("JPY").takeIf { !it.isNaN() && it > 0 },
-                            "USDCHF" to rates.optDouble("CHF").takeIf { !it.isNaN() && it > 0 },
-                            "USDCAD" to rates.optDouble("CAD").takeIf { !it.isNaN() && it > 0 }
-                        )
-                        fxPairs.forEach { (sym, px) ->
-                            if (px != null) {
-                                result[sym] = MarketQuote(
-                                    symbol = sym,
-                                    price = px,
-                                    providerName = ProviderType.FRANKFURTER_ECB.displayName,
-                                    feedStatus = FeedStatus.DELAYED,
-                                    updatedAtMs = now,
-                                    statusDetail = "ECB daily ref $dateStr (no intraday bid/ask)"
-                                )
-                            }
-                        }
-                        fxOk = true
+        // 2. Deriv Public WebSocket (24/7 Synthetic Indices + live intraday Forex majors & crosses)
+        val derivInstruments = SupportedInstruments.list.filter { it.provider == ProviderType.DERIV_PUBLIC }
+        val derivQuotes = derivClient.fetchQuotes(derivInstruments)
+        result.putAll(derivQuotes)
+
+        // 2b. Frankfurter ECB Daily FX fallback for any Forex pair missing or errored from Deriv
+        val fxInstruments = SupportedInstruments.list.filter { it.assetClass == AssetClass.FOREX }
+        val needsFxFallback = fxInstruments.any { inst -> result[inst.symbol]?.price == null }
+        if (needsFxFallback) {
+            var fxError: String? = null
+            var fxOk = false
+            for (baseUrl in frankfurterUrls) {
+                try {
+                    val queryUrl = if (baseUrl.contains("frankfurter.dev")) {
+                        "$baseUrl/latest?base=USD&symbols=EUR,GBP,JPY,CHF,AUD,CAD,NZD"
                     } else {
-                        fxError = "Frankfurter HTTP ${resp.code}"
-                        Log.w(TAG, fxError!!)
+                        "$baseUrl/latest?from=USD&to=EUR,GBP,JPY,CHF,AUD,CAD,NZD"
                     }
+                    val req = Request.Builder()
+                        .url(queryUrl)
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "LK_FX-Android/1.0")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val obj = JSONObject(resp.body?.string().orEmpty())
+                            val rates = obj.getJSONObject("rates")
+                            val dateStr = obj.optString("date", "")
+                            fun usdTo(ccy: String): Double? =
+                                if (ccy == "USD") 1.0 else rates.optDouble(ccy).takeIf { !it.isNaN() && it > 0 }
+                            fxInstruments.forEach { inst ->
+                                if (result[inst.symbol]?.price == null && inst.symbol.length == 6) {
+                                    val base = inst.symbol.substring(0, 3)
+                                    val quote = inst.symbol.substring(3, 6)
+                                    val rBase = usdTo(base)
+                                    val rQuote = usdTo(quote)
+                                    if (rBase != null && rQuote != null) {
+                                        result[inst.symbol] = MarketQuote(
+                                            symbol = inst.symbol,
+                                            price = rQuote / rBase,
+                                            providerName = ProviderType.FRANKFURTER_ECB.displayName,
+                                            feedStatus = FeedStatus.DELAYED,
+                                            updatedAtMs = now,
+                                            statusDetail = "ECB daily ref $dateStr (Deriv WS fallback)"
+                                        )
+                                    }
+                                }
+                            }
+                            fxOk = true
+                        } else {
+                            fxError = "Frankfurter HTTP ${resp.code}"
+                            Log.w(TAG, fxError!!)
+                        }
+                    }
+                } catch (e: Exception) {
+                    fxError = "FX network error: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                    Log.w(TAG, fxError!!)
                 }
-            } catch (e: Exception) {
-                fxError = "FX network error: ${e.localizedMessage ?: e.javaClass.simpleName}"
-                Log.w(TAG, fxError!!)
+                if (fxOk) break
             }
-            if (fxOk) break
-        }
-        if (!fxOk) {
-            fxSymbols.forEach { sym ->
-                if (!result.containsKey(sym)) {
-                    result[sym] = MarketQuote(
-                        symbol = sym,
-                        providerName = ProviderType.FRANKFURTER_ECB.displayName,
-                        feedStatus = FeedStatus.ERROR,
-                        statusDetail = fxError ?: "ECB FX feed unreachable"
-                    )
+            if (!fxOk) {
+                fxInstruments.forEach { inst ->
+                    if (!result.containsKey(inst.symbol)) {
+                        result[inst.symbol] = MarketQuote(
+                            symbol = inst.symbol,
+                            providerName = ProviderType.FRANKFURTER_ECB.displayName,
+                            feedStatus = FeedStatus.ERROR,
+                            statusDetail = fxError ?: "Deriv & ECB FX feeds unreachable"
+                        )
+                    }
                 }
             }
         }
@@ -606,6 +616,18 @@ class MarketDataService {
                 }
             }
 
+            ProviderType.DERIV_PUBLIC -> {
+                val res = derivClient.fetchCandles(instrument, timeframe, limit)
+                if (res.isSuccess) {
+                    candleCache[cacheKey] = now to res.getOrThrow()
+                    res
+                } else if (cached != null) {
+                    Result.success(cached.second)
+                } else {
+                    res
+                }
+            }
+
             ProviderType.UNAVAILABLE -> {
                 Result.failure(IllegalStateException(instrument.note ?: "No free public intraday provider configured for ${instrument.symbol}."))
             }
@@ -613,13 +635,17 @@ class MarketDataService {
     }
 
     /**
-     * Real Binance public WebSocket stream for live candle updates (uses official vision stream host first).
+     * Real public WebSocket stream for live candle updates (Binance Spot & Deriv Synthetics/FX).
      */
-    fun streamLiveCandle(instrument: Instrument, timeframe: Timeframe): Flow<Candle> = callbackFlow {
-        if (instrument.provider != ProviderType.BINANCE_PUBLIC) {
-            close()
-            return@callbackFlow
+    fun streamLiveCandle(instrument: Instrument, timeframe: Timeframe): Flow<Candle> {
+        if (instrument.provider == ProviderType.DERIV_PUBLIC) {
+            return derivClient.streamLiveCandle(instrument, timeframe)
         }
+        return callbackFlow {
+            if (instrument.provider != ProviderType.BINANCE_PUBLIC) {
+                close()
+                return@callbackFlow
+            }
         val streamName = "${instrument.providerSymbol.lowercase(Locale.US)}@kline_${timeframe.binanceInterval}"
         var activeWs: WebSocket? = null
         var closedByCollector = false
@@ -660,7 +686,11 @@ class MarketDataService {
         connect(0)
         awaitClose {
             closedByCollector = true
-            activeWs?.close(1000, "Screen closed")
+            try {
+                activeWs?.close(1000, "Screen closed")
+            } catch (_: Exception) {
+            }
+        }
         }
     }
 

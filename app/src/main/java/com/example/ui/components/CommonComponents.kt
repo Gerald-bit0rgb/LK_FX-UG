@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.FeedStatus
 import com.example.data.model.MarketBias
@@ -74,7 +75,7 @@ fun TerminalCard(
             color = containerColor,
             border = BorderStroke(1.dp, borderColor)
         ) {
-            Column(modifier = Modifier.padding(14.dp), content = content)
+            Column(modifier = Modifier.padding(16.dp), content = content)
         }
     } else {
         Surface(
@@ -83,7 +84,7 @@ fun TerminalCard(
             color = containerColor,
             border = BorderStroke(1.dp, borderColor)
         ) {
-            Column(modifier = Modifier.padding(14.dp), content = content)
+            Column(modifier = Modifier.padding(16.dp), content = content)
         }
     }
 }
@@ -100,7 +101,7 @@ fun StatusPill(
             .clip(RoundedCornerShape(50.dp))
             .background(backgroundColor)
             .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(50.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showDot) {
@@ -116,7 +117,9 @@ fun StatusPill(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = color,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -199,14 +202,18 @@ fun MetricCell(
             text = label.uppercase(),
             style = MaterialTheme.typography.labelSmall,
             color = TextTertiary,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
             text = value,
             style = MonoPriceSmall.copy(fontWeight = FontWeight.SemiBold),
             color = valueColor,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -225,6 +232,7 @@ fun SectionHeader(title: String, subtitle: String? = null, trailing: (@Composabl
                 color = MaterialTheme.colorScheme.onSurface
             )
             if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -232,7 +240,10 @@ fun SectionHeader(title: String, subtitle: String? = null, trailing: (@Composabl
                 )
             }
         }
-        trailing?.invoke()
+        if (trailing != null) {
+            Spacer(Modifier.width(10.dp))
+            trailing()
+        }
     }
 }
 
@@ -253,8 +264,8 @@ fun EmptyStateView(
         Icon(icon, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(40.dp))
         Spacer(Modifier.height(10.dp))
         Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(4.dp))
-        Text(message, style = MaterialTheme.typography.bodySmall, color = TextSecondary, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(6.dp))
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, textAlign = TextAlign.Center)
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(14.dp))
             Button(

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppPreferences
 import com.example.data.model.AiProviderConfig
@@ -58,7 +60,7 @@ enum class MoreTool(val title: String, val subtitle: String, val icon: ImageVect
     CALENDAR("Economic Calendar & News", "Macro status & verified ECB RSS headlines", Icons.Outlined.CalendarMonth, CyanInfo),
     ALERTS("Price Alerts & Notifications", "Active crossing alerts & notification centre", Icons.Outlined.NotificationsActive, GoldAccent),
     AI_PROVIDERS("AI Providers", "Gemini AI Logic & Tauric AI slots 1–3", Icons.Outlined.AutoAwesome, VioletAi),
-    SETTINGS("Settings & Account", "Timezone, SMC engine rules, profile & sign out", Icons.Outlined.Settings, TextSecondary)
+    SETTINGS("Settings & Account", "Timezone, SMC engine rules, profile & account", Icons.Outlined.Settings, TextSecondary)
 }
 
 @Composable
@@ -95,13 +97,18 @@ fun MoreToolsHubScreen(
         BackHandler { onSelectTool(null) }
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+                modifier = Modifier.fillMaxWidth().height(56.dp).padding(end = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { onSelectTool(null) }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text(selectedTool.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                Text(
+                    selectedTool.title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             when (selectedTool) {
                 MoreTool.JOURNAL -> JournalPerformanceScreen(
@@ -164,9 +171,11 @@ fun MoreToolsHubScreen(
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(tool.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(3.dp))
                             Text(tool.subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         }
                     }
+                    Spacer(Modifier.width(10.dp))
                     Icon(Icons.Outlined.ChevronRight, contentDescription = "Open ${tool.title}", tint = TextTertiary)
                 }
             }
