@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,20 +14,33 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,23 +48,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
+import com.example.core.SignalNotificationHelper
 import com.example.data.model.JournalTrade
+import com.example.data.model.MarketBias
+import com.example.data.model.MtfAnalysisResult
+import com.example.data.model.ProviderType
 import com.example.data.model.SetupStatus
+import com.example.data.model.SupportedInstruments
+import com.example.data.model.TradePlan
 import com.example.ui.components.BiasBadge
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.MetricCell
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SetupStatusBadge
+import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
+import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
+import com.example.ui.theme.BearishRedMuted
 import com.example.ui.theme.BullishGreen
+import com.example.ui.theme.BullishGreenMuted
+import com.example.ui.theme.CyanInfo
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.TextOnEmerald
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
@@ -55,19 +87,166 @@ import com.example.ui.viewmodel.MarketUiState
 @Composable
 fun ScannerSignalsScreen(
     state: MarketUiState,
+    watchlistSymbols: Set<String> = emptySet(),
     onRunScan: () -> Unit,
+    onCheckWatchlist: () -> Unit = {},
+    onToggleWatchlist: (String) -> Unit = {},
     onInspectSymbol: (String) -> Unit,
     onLogSignalToJournal: (JournalTrade) -> Unit
 ) {
+    val context = LocalContext.current
     var statusFilter by remember { mutableStateOf<SetupStatus?>(null) }
+    var showAddPairDialog by remember { mutableStateOf(false) }
+    var hasNotifPerm by remember { mutableStateOf(SignalNotificationHelper.hasNotificationPermission(context)) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasNotifPerm = granted
+    }
     val filtered = state.scannerRows.filter { statusFilter == null || it.mtf.status == statusFilter }
+    val watchedList = remember(watchlistSymbols) { watchlistSymbols.sorted() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Signal Watchlist Manager
+        item(key = "signal_watchlist_header") {
+            SectionHeader(
+                title = "Signal Watchlist (${watchedList.size})",
+                subtitle = "Get BUY/SELL notifications with Entry, SL, TP1 & TP2 when watched pairs trigger",
+                trailing = {
+                    OutlinedButton(
+                        onClick = { showAddPairDialog = true },
+                        modifier = Modifier.height(48.dp).testTag("add_watchlist_pair_button")
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Pair")
+                    }
+                }
+            )
+        }
+
+        if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            item(key = "notif_perm_banner") {
+                TerminalCard(borderColor = AmberWarn.copy(alpha = 0.5f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Enable Phone Notifications", style = MaterialTheme.typography.titleSmall, color = AmberWarn)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Allow notifications so watched pairs alert you with BUY/SELL, Entry, SL, TP1, and TP2.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = { permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                            modifier = Modifier.height(48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald)
+                        ) {
+                            Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Allow")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (watchedList.isEmpty()) {
+            item(key = "watchlist_empty") {
+                TerminalCard {
+                    Text("Your Signal Watchlist is empty", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Tap Add Pair (or tap the ★ star on any Chart/Market row) to monitor pairs automatically for BUY/SELL setups and receive Entry, SL, TP1 & TP2 alerts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            }
+        } else {
+            item(key = "watchlist_check_now") {
+                OutlinedButton(
+                    onClick = onCheckWatchlist,
+                    enabled = !state.watchlistChecking,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("check_watchlist_button")
+                ) {
+                    Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (state.watchlistChecking) "Checking Watchlist Signals..." else "Check Watchlist Signals Now")
+                }
+            }
+            items(watchedList, key = { "watch_$it" }) { sym ->
+                val inst = SupportedInstruments.bySymbol(sym)
+                val q = state.quotes[sym]
+                val mtf = state.watchlistSignals[sym]
+                val plan = mtf?.tradePlan
+                val border = when (plan?.direction) {
+                    MarketBias.BULLISH -> BullishGreen.copy(alpha = 0.55f)
+                    MarketBias.BEARISH -> BearishRed.copy(alpha = 0.55f)
+                    else -> ObsidianBorder
+                }
+                TerminalCard(borderColor = border, onClick = { onInspectSymbol(sym) }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Filled.Star, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
+                                Text(sym, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                            }
+                            Text(
+                                "Live: ${FormatUtils.formatPrice(q?.price, sym)} · ${inst.provider.displayName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (mtf != null) {
+                            SetupStatusBadge(mtf.status)
+                        }
+                        IconButton(onClick = { onToggleWatchlist(sym) }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Remove $sym from watchlist", tint = TextTertiary)
+                        }
+                    }
+                    if (mtf != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            BiasBadge(mtf.directionAnalysis.bias)
+                            if (plan != null) SignalDirectionPill(plan.direction)
+                        }
+                        if (plan != null) {
+                            Spacer(Modifier.height(10.dp))
+                            SignalPlanGrid(sym, plan, mtf, onLogSignalToJournal)
+                        } else if (mtf.missingConditions.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Watching: ${mtf.missingConditions.first()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Tap Check Watchlist Signals Now or wait for live monitor.", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+                    }
+                }
+            }
+        }
+
         item {
+            HorizontalDivider(color = ObsidianBorder)
+            Spacer(Modifier.height(4.dp))
             SectionHeader(
                 title = "Market Scanner & Signals",
                 subtitle = "Live Binance, Deriv & FX scanned with ${state.mtfConfig.directionTf.code}→${state.mtfConfig.middleTf.code}→${state.mtfConfig.entryTf.code}"
@@ -85,6 +264,84 @@ fun ScannerSignalsScreen(
                 Icon(Icons.Outlined.Refresh, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(if (state.scannerLoading) "Scanning markets..." else "Scan All Live Markets")
+            }
+        }
+
+        // Active Chart Signal Card for the currently selected symbol
+        state.mtfResult?.let { activeMtf ->
+            item(key = "active_chart_signal") {
+                val activePlan = activeMtf.tradePlan ?: state.chartSignalPlan?.takeIf {
+                    activeMtf.symbol.equals(state.selectedSymbol, ignoreCase = true)
+                }
+                val border = when (activePlan?.direction) {
+                    MarketBias.BULLISH -> BullishGreen.copy(alpha = 0.55f)
+                    MarketBias.BEARISH -> BearishRed.copy(alpha = 0.55f)
+                    else -> ObsidianBorder
+                }
+                TerminalCard(
+                    borderColor = border,
+                    onClick = { onInspectSymbol(activeMtf.symbol) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "ACTIVE CHART SIGNAL · ${activeMtf.symbol}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = EmeraldPrimary
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Live Price: ${FormatUtils.formatPrice(state.selectedQuote?.price, activeMtf.symbol)} · ${activeMtf.config.directionTf.code}→${activeMtf.config.middleTf.code}→${activeMtf.config.entryTf.code}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { onToggleWatchlist(activeMtf.symbol) }) {
+                            Icon(
+                                imageVector = if (activeMtf.symbol in watchlistSymbols) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                contentDescription = "Toggle watchlist",
+                                tint = if (activeMtf.symbol in watchlistSymbols) GoldAccent else TextSecondary
+                            )
+                        }
+                        SetupStatusBadge(activeMtf.status)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BiasBadge(activeMtf.directionAnalysis.bias)
+                        if (activePlan != null) {
+                            SignalDirectionPill(activePlan.direction)
+                        }
+                        Text(
+                            "MTF: ${activeMtf.middleAnalysis.bias.label} · ETF: ${activeMtf.entryAnalysis.bias.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (activePlan != null) {
+                        Spacer(Modifier.height(10.dp))
+                        SignalPlanGrid(
+                            symbol = activeMtf.symbol,
+                            plan = activePlan,
+                            mtf = activeMtf,
+                            onLogSignalToJournal = onLogSignalToJournal
+                        )
+                    } else if (activeMtf.missingConditions.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "No active Entry/SL/TP1/TP2 yet: ${activeMtf.missingConditions.first()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
             }
         }
 
@@ -119,7 +376,7 @@ fun ScannerSignalsScreen(
                 EmptyStateView(
                     icon = Icons.Outlined.Radar,
                     title = if (state.scannerRows.isEmpty()) "No scan executed yet" else "No matching setups",
-                    message = "Tap Scan All Live Markets to evaluate BOS, CHOCH, FVG, liquidity, and R:R across every live pair.",
+                    message = "Tap Scan All Live Markets to compute structural Entry, SL, TP1, and TP2 levels across Binance, Deriv, and Forex.",
                     actionLabel = "Run Scan",
                     onAction = onRunScan
                 )
@@ -127,6 +384,7 @@ fun ScannerSignalsScreen(
             else -> items(filtered, key = { it.instrument.symbol }) { row ->
                 val mtf = row.mtf
                 val plan = mtf.tradePlan
+                val inWatchlist = row.instrument.symbol in watchlistSymbols
                 TerminalCard(onClick = { onInspectSymbol(row.instrument.symbol) }) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -144,51 +402,37 @@ fun ScannerSignalsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
+                        IconButton(onClick = { onToggleWatchlist(row.instrument.symbol) }) {
+                            Icon(
+                                imageVector = if (inWatchlist) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                contentDescription = if (inWatchlist) "Remove from watchlist" else "Add to watchlist",
+                                tint = if (inWatchlist) GoldAccent else TextSecondary
+                            )
+                        }
                         SetupStatusBadge(mtf.status)
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         BiasBadge(mtf.directionAnalysis.bias)
+                        if (plan != null) {
+                            SignalDirectionPill(plan.direction)
+                        }
                         Text(
                             "MTF: ${mtf.middleAnalysis.bias.label} · ETF: ${mtf.entryAnalysis.bias.label}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (plan != null) {
                         Spacer(Modifier.height(10.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricCell("Entry", FormatUtils.formatPrice(plan.entryMid, row.instrument.symbol), Modifier.weight(1f))
-                            MetricCell("SL", FormatUtils.formatPrice(plan.stopLoss, row.instrument.symbol), BearishRed, Modifier.weight(1f))
-                            MetricCell("TP", FormatUtils.formatPrice(plan.takeProfit, row.instrument.symbol), BullishGreen, Modifier.weight(1f))
-                            MetricCell("R:R", FormatUtils.formatRatio(plan.riskReward), EmeraldPrimary, Modifier.weight(0.7f))
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = {
-                                onLogSignalToJournal(
-                                    JournalTrade(
-                                        symbol = row.instrument.symbol,
-                                        direction = if (plan.direction.name == "BULLISH") "LONG" else "SHORT",
-                                        status = "OPEN",
-                                        entryPrice = plan.entryMid,
-                                        stopLoss = plan.stopLoss,
-                                        takeProfit = plan.takeProfit,
-                                        positionSize = 0.0,
-                                        plannedRr = plan.riskReward,
-                                        timeframe = plan.timeframe,
-                                        strategy = "LK_FX MTF ${mtf.config.directionTf.code}/${mtf.config.middleTf.code}/${mtf.config.entryTf.code}",
-                                        setupNotes = plan.evidence.joinToString("; "),
-                                        entryReason = mtf.directionAnalysis.summaryExplanation,
-                                        signalId = "${row.instrument.symbol}_${mtf.generatedAtMs}"
-                                    )
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
-                            Text("Send Setup to Trading Journal", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        SignalPlanGrid(
+                            symbol = row.instrument.symbol,
+                            plan = plan,
+                            mtf = mtf,
+                            onLogSignalToJournal = onLogSignalToJournal
+                        )
                     } else if (mtf.missingConditions.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -201,5 +445,155 @@ fun ScannerSignalsScreen(
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (showAddPairDialog) {
+        AddWatchlistPairDialog(
+            watchlistSymbols = watchlistSymbols,
+            onToggle = { sym ->
+                val adding = sym !in watchlistSymbols
+                onToggleWatchlist(sym)
+                if (adding && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onDismiss = { showAddPairDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun AddWatchlistPairDialog(
+    watchlistSymbols: Set<String>,
+    onToggle: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val signalCapable = remember {
+        SupportedInstruments.list.filter {
+            it.provider == ProviderType.BINANCE_PUBLIC ||
+                it.provider == ProviderType.DERIV_PUBLIC ||
+                it.provider == ProviderType.TWELVE_DATA
+        }
+    }
+    val matches = remember(query, signalCapable) {
+        val q = query.trim()
+        if (q.isEmpty()) signalCapable
+        else signalCapable.filter {
+            it.symbol.contains(q, ignoreCase = true) ||
+                it.displayName.contains(q, ignoreCase = true) ||
+                it.assetClass.label.contains(q, ignoreCase = true)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Signal Watchlist Pairs") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search BTC, V75, EURUSD...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(matches, key = { it.symbol }) { inst ->
+                        val added = inst.symbol in watchlistSymbols
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggle(inst.symbol) }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(inst.symbol, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                                Text(
+                                    "${inst.displayName} · ${inst.assetClass.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = if (added) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                contentDescription = if (added) "Remove" else "Add",
+                                tint = if (added) GoldAccent else TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
+private fun SignalDirectionPill(direction: MarketBias) {
+    val isLong = direction == MarketBias.BULLISH
+    StatusPill(
+        text = if (isLong) "BUY / LONG" else "SELL / SHORT",
+        color = if (isLong) BullishGreen else BearishRed,
+        backgroundColor = if (isLong) BullishGreenMuted else BearishRedMuted
+    )
+}
+
+@Composable
+private fun SignalPlanGrid(
+    symbol: String,
+    plan: TradePlan,
+    mtf: MtfAnalysisResult,
+    onLogSignalToJournal: (JournalTrade) -> Unit
+) {
+    val entryZone = "${FormatUtils.formatPrice(plan.entryZoneLow, symbol)}–${FormatUtils.formatPrice(plan.entryZoneHigh, symbol)}"
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MetricCell("Entry", FormatUtils.formatPrice(plan.entryMid, symbol), Modifier.weight(1f))
+        MetricCell("Stop Loss (SL)", FormatUtils.formatPrice(plan.stopLoss, symbol), BearishRed, Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MetricCell("TP1 (${FormatUtils.formatRatio(plan.riskRewardTp1)})", FormatUtils.formatPrice(plan.takeProfit1, symbol), CyanInfo, Modifier.weight(1f))
+        MetricCell("TP2 (${FormatUtils.formatRatio(plan.riskRewardTp2)})", FormatUtils.formatPrice(plan.takeProfit2, symbol), BullishGreen, Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = "Zone: $entryZone · ${plan.evidence.firstOrNull() ?: ""}",
+        style = MaterialTheme.typography.labelSmall,
+        color = TextTertiary,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+    )
+    Spacer(Modifier.height(10.dp))
+    OutlinedButton(
+        onClick = {
+            onLogSignalToJournal(
+                JournalTrade(
+                    symbol = symbol,
+                    direction = if (plan.direction == MarketBias.BULLISH) "LONG" else "SHORT",
+                    status = "OPEN",
+                    entryPrice = plan.entryMid,
+                    stopLoss = plan.stopLoss,
+                    takeProfit = plan.takeProfit2,
+                    positionSize = 0.0,
+                    plannedRr = plan.riskRewardTp2,
+                    timeframe = plan.timeframe,
+                    strategy = "LK_FX MTF ${mtf.config.directionTf.code}/${mtf.config.middleTf.code}/${mtf.config.entryTf.code}",
+                    setupNotes = "TP1: ${FormatUtils.formatPrice(plan.takeProfit1, symbol)} (${FormatUtils.formatRatio(plan.riskRewardTp1)}) | TP2: ${FormatUtils.formatPrice(plan.takeProfit2, symbol)} (${FormatUtils.formatRatio(plan.riskRewardTp2)}) | ${plan.evidence.joinToString("; ")}",
+                    entryReason = mtf.directionAnalysis.summaryExplanation,
+                    signalId = "${symbol}_${mtf.generatedAtMs}"
+                )
+            )
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+    ) {
+        Text("Send Signal to Trading Journal", maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

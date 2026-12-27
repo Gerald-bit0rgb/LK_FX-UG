@@ -184,13 +184,18 @@ private fun MtfTab(
                         Spacer(Modifier.height(10.dp))
                         mtf.tradePlan?.let { plan ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricCell("Entry Zone", "${FormatUtils.formatPrice(plan.entryZoneLow, state.selectedSymbol)}–${FormatUtils.formatPrice(plan.entryZoneHigh, state.selectedSymbol)}", Modifier.weight(1.4f))
-                                MetricCell("R:R", FormatUtils.formatRatio(plan.riskReward), EmeraldPrimary, Modifier.weight(0.6f))
+                                MetricCell("Entry Zone", "${FormatUtils.formatPrice(plan.entryZoneLow, state.selectedSymbol)}–${FormatUtils.formatPrice(plan.entryZoneHigh, state.selectedSymbol)}", Modifier.weight(1.3f))
+                                MetricCell("Entry Mid", FormatUtils.formatPrice(plan.entryMid, state.selectedSymbol), Modifier.weight(0.9f))
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricCell("Stop Loss", FormatUtils.formatPrice(plan.stopLoss, state.selectedSymbol), BearishRed, Modifier.weight(1f))
-                                MetricCell("Take Profit", FormatUtils.formatPrice(plan.takeProfit, state.selectedSymbol), BullishGreen, Modifier.weight(1f))
+                                MetricCell("Stop Loss (SL)", FormatUtils.formatPrice(plan.stopLoss, state.selectedSymbol), BearishRed, Modifier.weight(1f))
+                                MetricCell("Direction", if (plan.direction.name == "BULLISH") "BUY / LONG" else "SELL / SHORT", if (plan.direction.name == "BULLISH") BullishGreen else BearishRed, Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricCell("TP1 (${FormatUtils.formatRatio(plan.riskRewardTp1)})", FormatUtils.formatPrice(plan.takeProfit1, state.selectedSymbol), CyanInfo, Modifier.weight(1f))
+                                MetricCell("TP2 (${FormatUtils.formatRatio(plan.riskRewardTp2)})", FormatUtils.formatPrice(plan.takeProfit2, state.selectedSymbol), BullishGreen, Modifier.weight(1f))
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(plan.invalidationReason, style = MaterialTheme.typography.bodySmall, color = AmberWarn)
@@ -424,6 +429,12 @@ private fun AiReportCard(report: AiAnalysisReport, onSave: () -> Unit) {
             MetricCell("Stance", report.tradeDirection, Modifier.weight(1f))
             MetricCell("Entry", report.entryRegion, Modifier.weight(1f))
             MetricCell("R:R", report.riskReward, CyanInfo, Modifier.weight(0.7f))
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCell("Stop Loss", report.stopLoss, BearishRed, Modifier.weight(1f))
+            MetricCell("TP1", report.takeProfit1, CyanInfo, Modifier.weight(1f))
+            MetricCell("TP2", report.takeProfit2, BullishGreen, Modifier.weight(1f))
         }
         Spacer(Modifier.height(10.dp))
         Text("Confidence: ${report.confidenceAssessment}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)

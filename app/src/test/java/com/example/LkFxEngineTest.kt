@@ -254,6 +254,81 @@ class LkFxEngineTest {
         assertEquals(SetupStatus.NO_TRADE, badHierarchy.status)
     }
 
+    @Test
+    fun `mtf engine generates ordered entry SL TP1 and TP2 signal levels`() {
+        val bullCandles = buildBullishSeries()
+        // Pull back the final close into the bullish FVG/OB discount zone so entryMid < dtf swing high (106.0)
+        val pullbackBull = bullCandles.dropLast(2) + listOf(
+            makeCandle(20, 108.5, 109.0, 103.5, 104.0),
+            makeCandle(21, 104.0, 104.5, 102.0, 103.0)
+        )
+        val smcCfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1, minFvgPct = 0.01)
+        val dtfBull = SmcEngine.analyze("BTCUSDT", "H4", bullCandles, smcCfg)
+        val etfBull = SmcEngine.analyze("BTCUSDT", "M15", pullbackBull, smcCfg)
+        val bullMtf = MtfEngine.analyze(
+            "BTCUSDT",
+            MtfConfig(Timeframe.H4, Timeframe.H1, Timeframe.M15, requirePdAlignment = false, requireEtfConfirmation = false),
+            dtfBull,
+            etfBull,
+            etfBull
+        )
+        val bullPlan = bullMtf.tradePlan
+        assertNotNull("Expected bullish tradePlan with Entry/SL/TP1/TP2", bullPlan)
+        bullPlan!!
+        assertEquals(MarketBias.BULLISH, bullPlan.direction)
+        assertTrue(bullPlan.stopLoss < bullPlan.entryMid)
+        assertTrue(bullPlan.entryMid < bullPlan.takeProfit1)
+        assertTrue(bullPlan.takeProfit1 < bullPlan.takeProfit2)
+        assertEquals(bullPlan.takeProfit2, bullPlan.takeProfit, 0.0001)
+        assertTrue(bullPlan.riskRewardTp1 > 0.0 && bullPlan.riskRewardTp1 <= bullPlan.riskRewardTp2)
+
+        val bearCandles = buildBearishSeries()
+        val pullbackBear = bearCandles.dropLast(2) + listOf(
+            makeCandle(20, 111.5, 116.5, 111.0, 116.0),
+            makeCandle(21, 116.0, 118.0, 115.5, 117.0)
+        )
+        val dtfBear = SmcEngine.analyze("ETHUSDT", "H4", bearCandles, smcCfg)
+        val etfBear = SmcEngine.analyze("ETHUSDT", "M15", pullbackBear, smcCfg)
+        val bearMtf = MtfEngine.analyze(
+            "ETHUSDT",
+            MtfConfig(Timeframe.H4, Timeframe.H1, Timeframe.M15, requirePdAlignment = false, requireEtfConfirmation = false),
+            dtfBear,
+            etfBear,
+            etfBear
+        )
+        val bearPlan = bearMtf.tradePlan
+        assertNotNull("Expected bearish tradePlan with Entry/SL/TP1/TP2", bearPlan)
+        bearPlan!!
+        assertEquals(MarketBias.BEARISH, bearPlan.direction)
+        assertTrue(bearPlan.stopLoss > bearPlan.entryMid)
+        assertTrue(bearPlan.entryMid > bearPlan.takeProfit1)
+        assertTrue(bearPlan.takeProfit1 > bearPlan.takeProfit2)
+        assertEquals(bearPlan.takeProfit2, bearPlan.takeProfit, 0.0001)
+        assertTrue(bearPlan.riskRewardTp1 > 0.0 && bearPlan.riskRewardTp1 <= bearPlan.riskRewardTp2)
+    }
+
+    @Test
+    fun `chart trade plan computes visible BUY and SELL levels on directional breakout charts`() {
+        val cfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1, minFvgPct = 0.01)
+        val bullSmc = SmcEngine.analyze("BTCUSDT", "H1", buildBullishSeries(), cfg)
+        val bullChartPlan = MtfEngine.buildChartTradePlan("BTCUSDT", bullSmc)
+        assertNotNull("Expected chart-grounded BUY signal on bullish breakout", bullChartPlan)
+        bullChartPlan!!
+        assertEquals(MarketBias.BULLISH, bullChartPlan.direction)
+        assertTrue(bullChartPlan.stopLoss < bullChartPlan.entryMid)
+        assertTrue(bullChartPlan.entryMid < bullChartPlan.takeProfit1)
+        assertTrue(bullChartPlan.takeProfit1 <= bullChartPlan.takeProfit2)
+
+        val bearSmc = SmcEngine.analyze("ETHUSDT", "H1", buildBearishSeries(), cfg)
+        val bearChartPlan = MtfEngine.buildChartTradePlan("ETHUSDT", bearSmc)
+        assertNotNull("Expected chart-grounded SELL signal on bearish breakdown", bearChartPlan)
+        bearChartPlan!!
+        assertEquals(MarketBias.BEARISH, bearChartPlan.direction)
+        assertTrue(bearChartPlan.stopLoss > bearChartPlan.entryMid)
+        assertTrue(bearChartPlan.entryMid > bearChartPlan.takeProfit1)
+        assertTrue(bearChartPlan.takeProfit1 >= bearChartPlan.takeProfit2)
+    }
+
     // --- SessionEngine tests ---
 
     @Test

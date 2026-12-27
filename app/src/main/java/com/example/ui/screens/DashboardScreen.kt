@@ -21,11 +21,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -91,7 +93,9 @@ fun DashboardScreen(
     performance: PerformanceSummary,
     activeAlertsCount: Int,
     unreadNotifsCount: Int,
+    watchlistSymbols: Set<String> = emptySet(),
     onSelectSymbol: (String) -> Unit,
+    onToggleWatchlist: (String) -> Unit = {},
     onRefresh: () -> Unit,
     onOpenChart: () -> Unit,
     onOpenAnalysis: () -> Unit,
@@ -391,6 +395,35 @@ fun DashboardScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
+                val activeSignalPlan = mtf?.tradePlan ?: state.chartSignalPlan
+                activeSignalPlan?.let { plan ->
+                    Spacer(Modifier.height(10.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricCell(
+                            if (plan.direction.name == "BULLISH") "BUY Entry" else "SELL Entry",
+                            FormatUtils.formatPrice(plan.entryMid, state.selectedSymbol),
+                            Modifier.weight(1f)
+                        )
+                        MetricCell(
+                            "SL",
+                            FormatUtils.formatPrice(plan.stopLoss, state.selectedSymbol),
+                            BearishRed,
+                            Modifier.weight(1f)
+                        )
+                        MetricCell(
+                            "TP1",
+                            FormatUtils.formatPrice(plan.takeProfit1, state.selectedSymbol),
+                            CyanInfo,
+                            Modifier.weight(1f)
+                        )
+                        MetricCell(
+                            "TP2",
+                            FormatUtils.formatPrice(plan.takeProfit2, state.selectedSymbol),
+                            BullishGreen,
+                            Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
 
@@ -520,6 +553,7 @@ fun DashboardScreen(
         items(filteredInstruments, key = { it.symbol }) { inst ->
             val q: MarketQuote? = state.quotes[inst.symbol]
             val selected = inst.symbol == state.selectedSymbol
+            val isWatched = inst.symbol in watchlistSymbols
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -527,7 +561,7 @@ fun DashboardScreen(
                     .background(if (selected) EmeraldContainer.copy(alpha = 0.5f) else ObsidianSurface)
                     .border(1.dp, if (selected) EmeraldPrimary.copy(alpha = 0.5f) else ObsidianBorder, RoundedCornerShape(12.dp))
                     .clickable { onSelectSymbol(inst.symbol) }
-                    .padding(14.dp),
+                    .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -556,7 +590,7 @@ fun DashboardScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = if (q?.price != null) FormatUtils.formatPrice(q.price, inst.symbol) else "N/A",
@@ -565,6 +599,13 @@ fun DashboardScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     FeedStatusBadge(q?.feedStatus ?: FeedStatus.UNAVAILABLE)
+                }
+                IconButton(onClick = { onToggleWatchlist(inst.symbol) }) {
+                    Icon(
+                        imageVector = if (isWatched) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (isWatched) "Remove ${inst.symbol} from watchlist" else "Watch ${inst.symbol} for signals",
+                        tint = if (isWatched) GoldAccent else TextTertiary
+                    )
                 }
             }
         }

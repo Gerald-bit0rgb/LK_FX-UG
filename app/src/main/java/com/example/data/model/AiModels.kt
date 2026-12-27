@@ -40,6 +40,8 @@ data class AiAnalysisReport(
     val entryRegion: String,
     val stopLoss: String,
     val takeProfit: String,
+    val takeProfit1: String = "N/A",
+    val takeProfit2: String = takeProfit,
     val riskReward: String,
     val supportingEvidence: List<String>,
     val conflictingEvidence: List<String>,

@@ -84,7 +84,9 @@ class AiOrchestrator {
             "tradeDirection" to Schema.enumeration(listOf("LONG", "SHORT", "WAIT", "NO_TRADE"), "Suggested directional stance"),
             "entryRegion" to Schema.string("Chart-grounded entry zone or 'N/A'"),
             "stopLoss" to Schema.string("Invalidating stop loss price or 'N/A'"),
-            "takeProfit" to Schema.string("Liquidity target take profit price or 'N/A'"),
+            "takeProfit1" to Schema.string("First liquidity take profit target (TP1) price or 'N/A'"),
+            "takeProfit2" to Schema.string("Final liquidity take profit target (TP2) price or 'N/A'"),
+            "takeProfit" to Schema.string("Primary take profit price (same as takeProfit2) or 'N/A'"),
             "riskReward" to Schema.string("Risk to reward ratio or 'N/A'"),
             "supportingEvidence" to Schema.array(Schema.string(), "Bullet list of supporting facts"),
             "conflictingEvidence" to Schema.array(Schema.string(), "Bullet list of conflicting facts"),
@@ -223,7 +225,7 @@ class AiOrchestrator {
                 put("temperature", 0.2)
                 put("response_format", JSONObject().put("type", "json_object"))
                 put("messages", JSONArray().apply {
-                    put(JSONObject().put("role", "system").put("content", SYSTEM_TRADING_RULES + " Respond with raw JSON containing keys: marketDirection, htfContext, mtfContext, etfContext, keyLiquidity, relevantPois, tradeDirection, entryRegion, stopLoss, takeProfit, riskReward, supportingEvidence, conflictingEvidence, missingConfirmations, invalidatingConditions, confidenceAssessment, explanation."))
+                    put(JSONObject().put("role", "system").put("content", SYSTEM_TRADING_RULES + " Respond with raw JSON containing keys: marketDirection, htfContext, mtfContext, etfContext, keyLiquidity, relevantPois, tradeDirection, entryRegion, stopLoss, takeProfit1, takeProfit2, takeProfit, riskReward, supportingEvidence, conflictingEvidence, missingConfirmations, invalidatingConditions, confidenceAssessment, explanation."))
                     put(JSONObject().put("role", "user").put("content", buildEvidencePrompt(mtf)))
                 })
             }
@@ -320,7 +322,7 @@ class AiOrchestrator {
         mtf.entryAnalysis.structureEvents.takeLast(3).forEach { appendLine("  - ${it.explanation}") }
         mtf.tradePlan?.let {
             appendLine()
-            appendLine("Chart-grounded Trade Plan: ${it.direction.label} Entry ${FormatUtils.formatPrice(it.entryZoneLow, s)}–${FormatUtils.formatPrice(it.entryZoneHigh, s)}, SL ${FormatUtils.formatPrice(it.stopLoss, s)}, TP ${FormatUtils.formatPrice(it.takeProfit, s)}, R:R ${FormatUtils.formatRatio(it.riskReward)}")
+            appendLine("Chart-grounded Trade Plan: ${it.direction.label} Entry ${FormatUtils.formatPrice(it.entryZoneLow, s)}–${FormatUtils.formatPrice(it.entryZoneHigh, s)} (mid ${FormatUtils.formatPrice(it.entryMid, s)}), SL ${FormatUtils.formatPrice(it.stopLoss, s)}, TP1 ${FormatUtils.formatPrice(it.takeProfit1, s)} (${FormatUtils.formatRatio(it.riskRewardTp1)}), TP2 ${FormatUtils.formatPrice(it.takeProfit2, s)} (${FormatUtils.formatRatio(it.riskRewardTp2)})")
         }
         if (mtf.missingConditions.isNotEmpty()) {
             appendLine("Missing Required Conditions: ${mtf.missingConditions.joinToString("; ")}")
@@ -348,6 +350,9 @@ class AiOrchestrator {
             "Aligned or neutral relative to deterministic engine ($engineBias)."
         }
 
+        val tp2Val = json.optString("takeProfit2").takeIf { it.isNotBlank() && it != "N/A" }
+            ?: json.optString("takeProfit", "N/A")
+        val tp1Val = json.optString("takeProfit1", "N/A")
         return AiAnalysisReport(
             providerName = providerName,
             modelName = modelName,
@@ -360,7 +365,9 @@ class AiOrchestrator {
             tradeDirection = json.optString("tradeDirection", "NO_TRADE"),
             entryRegion = json.optString("entryRegion", "N/A"),
             stopLoss = json.optString("stopLoss", "N/A"),
-            takeProfit = json.optString("takeProfit", "N/A"),
+            takeProfit = tp2Val,
+            takeProfit1 = tp1Val,
+            takeProfit2 = tp2Val,
             riskReward = json.optString("riskReward", "N/A"),
             supportingEvidence = arrList("supportingEvidence"),
             conflictingEvidence = arrList("conflictingEvidence"),

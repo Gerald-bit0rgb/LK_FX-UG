@@ -188,4 +188,15 @@ class UserDataViewModel(
     fun deleteNotification(id: String) {
         viewModelScope.launch { repository.deleteNotification(id) }
     }
+
+    fun logSignalNotification(symbol: String, title: String, message: String) {
+        viewModelScope.launch {
+            repository.addNotification(
+                category = "SIGNAL",
+                title = title,
+                message = message,
+                symbol = symbol
+            )
+        }
+    }
 }

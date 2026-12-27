@@ -34,6 +34,7 @@ import com.example.data.model.SmcAnalysisResult
 import com.example.data.model.StructureEventType
 import com.example.data.model.StructureTier
 import com.example.data.model.SwingType
+import com.example.data.model.TradePlan
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BearishRed
 import com.example.ui.theme.BullishGreen
@@ -62,7 +63,8 @@ fun InteractiveCandlestickChart(
     activeDrawingTool: DrawingType?,
     onDrawingCreated: (type: DrawingType, price1: Double, time1: Long, price2: Double?, time2: Long?) -> Unit,
     onCrosshairCandle: (Candle?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeTradePlan: TradePlan? = null
 ) {
     var visibleCount by remember(symbol, candles.size > 0) { mutableFloatStateOf(72f) }
     var scrollOffset by remember(symbol) { mutableFloatStateOf(0f) }
@@ -394,6 +396,68 @@ fun InteractiveCandlestickChart(
                         }
                     }
                 }
+            }
+
+            // Active Signal Levels (Entry, SL, TP1, TP2)
+            activeTradePlan?.let { plan ->
+                val sidePrefix = if (plan.direction == MarketBias.BULLISH) "BUY" else "SELL"
+                val signalLevels = listOf(
+                    Triple("$sidePrefix ENTRY", plan.entryMid, GoldAccent to android.graphics.Color.parseColor("#F2C94C")),
+                    Triple("SL", plan.stopLoss, BearishRed to android.graphics.Color.parseColor("#FF4D6D")),
+                    Triple("TP1", plan.takeProfit1, CyanInfo to android.graphics.Color.parseColor("#38BDF8")),
+                    Triple("TP2", plan.takeProfit2, BullishGreen to android.graphics.Color.parseColor("#00E59B"))
+                )
+                val pillBgPaint = Paint().apply {
+                    color = android.graphics.Color.parseColor("#CC0B1118")
+                    isAntiAlias = true
+                }
+                val textBounds = android.graphics.Rect()
+                signalLevels.forEachIndexed { idx, (tag, px, colors) ->
+                    val y = priceToY(px)
+                    val formatted = "$tag ${FormatUtils.formatPrice(px, symbol)}"
+                    labelPaint.color = colors.second
+                    labelPaint.getTextBounds(formatted, 0, formatted.length, textBounds)
+                    val pillW = textBounds.width() + 18f
+                    val pillH = 28f
+                    if (y in topPad..(topPad + chartH)) {
+                        drawLine(
+                            colors.first.copy(alpha = 0.92f),
+                            Offset(0f, y),
+                            Offset(chartW, y),
+                            strokeWidth = 2.2f,
+                            pathEffect = dashEffect
+                        )
+                        val pillTop = (y - pillH - 2f).coerceIn(topPad, topPad + chartH - pillH)
+                        drawContext.canvas.nativeCanvas.drawRoundRect(
+                            8f,
+                            pillTop,
+                            8f + pillW,
+                            pillTop + pillH,
+                            8f,
+                            8f,
+                            pillBgPaint
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(formatted, 16f, pillTop + 20f, labelPaint)
+                    } else {
+                        val arrowTag = if (y < topPad) "▲ $formatted" else "▼ $formatted"
+                        labelPaint.getTextBounds(arrowTag, 0, arrowTag.length, textBounds)
+                        val edgeW = textBounds.width() + 18f
+                        val edgeTop = if (y < topPad) topPad + 4f + idx * 30f else topPad + chartH - pillH - 4f - idx * 30f
+                        if (edgeTop in topPad..(topPad + chartH - pillH)) {
+                            drawContext.canvas.nativeCanvas.drawRoundRect(
+                                8f,
+                                edgeTop,
+                                8f + edgeW,
+                                edgeTop + pillH,
+                                8f,
+                                8f,
+                                pillBgPaint
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(arrowTag, 16f, edgeTop + 20f, labelPaint)
+                        }
+                    }
+                }
+                labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
             }
 
             // Live last price line

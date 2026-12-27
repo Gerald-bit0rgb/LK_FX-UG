@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.TimeUtils
 import com.example.data.model.AiConnectionStatus
@@ -37,7 +38,8 @@ data class AppPreferences(
     val minRiskReward: Double = 2.0,
     val overlays: ChartOverlaySettings = ChartOverlaySettings(),
     val smcConfig: SmcConfig = SmcConfig(),
-    val notificationsEnabled: Boolean = true
+    val notificationsEnabled: Boolean = true,
+    val watchlistSymbols: Set<String> = emptySet()
 )
 
 class PreferencesStore(private val context: Context) {
@@ -48,6 +50,7 @@ class PreferencesStore(private val context: Context) {
         val RISK_PCT = doublePreferencesKey("risk_percent")
         val MIN_RR = doublePreferencesKey("min_rr")
         val NOTIFS = booleanPreferencesKey("notifications_enabled")
+        val WATCHLIST = stringSetPreferencesKey("signal_watchlist")
 
         val OV_VOL = booleanPreferencesKey("ov_vol")
         val OV_SWINGS = booleanPreferencesKey("ov_swings")
@@ -78,6 +81,7 @@ class PreferencesStore(private val context: Context) {
             riskPercent = p[Keys.RISK_PCT] ?: 1.0,
             minRiskReward = p[Keys.MIN_RR] ?: 2.0,
             notificationsEnabled = p[Keys.NOTIFS] ?: true,
+            watchlistSymbols = p[Keys.WATCHLIST] ?: emptySet(),
             overlays = ChartOverlaySettings(
                 showVolume = p[Keys.OV_VOL] ?: true,
                 showSwings = p[Keys.OV_SWINGS] ?: true,
@@ -139,6 +143,22 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         context.lkfxDataStore.edit { it[Keys.NOTIFS] = enabled }
+    }
+
+    suspend fun toggleWatchlistSymbol(symbol: String): Boolean {
+        val clean = symbol.trim().uppercase()
+        var added = false
+        context.lkfxDataStore.edit { prefs ->
+            val current = prefs[Keys.WATCHLIST] ?: emptySet()
+            if (clean in current) {
+                prefs[Keys.WATCHLIST] = current - clean
+                added = false
+            } else {
+                prefs[Keys.WATCHLIST] = current + clean
+                added = true
+            }
+        }
+        return added
     }
 
     suspend fun updateOverlays(overlays: ChartOverlaySettings) {

@@ -19,10 +19,13 @@ import com.example.data.model.MtfAnalysisResult
 import com.example.data.model.MtfConfig
 import com.example.data.model.ProviderType
 import com.example.data.model.SessionLevelSet
+import com.example.core.FormatUtils
+import com.example.data.model.SetupStatus
 import com.example.data.model.SmcAnalysisResult
 import com.example.data.model.SmcConfig
 import com.example.data.model.SupportedInstruments
 import com.example.data.model.Timeframe
+import com.example.data.model.TradePlan
 import com.example.data.network.MarketDataService
 import com.example.data.network.NewsArticle
 import com.example.domain.engine.MtfEngine
@@ -31,9 +34,12 @@ import com.example.domain.engine.SmcEngine
 import com.example.domain.engine.TradingSessionStatus
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -46,6 +52,12 @@ data class ScannerRow(
     val mtf: MtfAnalysisResult
 )
 
+data class SignalAlertEvent(
+    val symbol: String,
+    val status: SetupStatus,
+    val plan: TradePlan
+)
+
 data class MarketUiState(
     val selectedSymbol: String = "BTCUSDT",
     val selectedTimeframe: Timeframe = Timeframe.H1,
@@ -56,6 +68,7 @@ data class MarketUiState(
     val candlesLoading: Boolean = false,
     val candlesError: String? = null,
     val smcResult: SmcAnalysisResult? = null,
+    val chartSignalPlan: TradePlan? = null,
     val sessionLevels: SessionLevelSet = SessionLevelSet(),
     val sessions: List<TradingSessionStatus> = SessionEngine.evaluateSessions(),
     val mtfConfig: MtfConfig = MtfConfig(),
@@ -64,6 +77,8 @@ data class MarketUiState(
     val mtfError: String? = null,
     val scannerRows: List<ScannerRow> = emptyList(),
     val scannerLoading: Boolean = false,
+    val watchlistSignals: Map<String, MtfAnalysisResult> = emptyMap(),
+    val watchlistChecking: Boolean = false,
     val aiRunning: Boolean = false,
     val aiResults: List<AiProviderRunResult> = emptyList(),
     val aiError: String? = null,
@@ -96,6 +111,13 @@ class TradingViewModel(
     val aiConfigs: StateFlow<List<AiProviderConfig>> = preferencesStore.aiConfigsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val _signalEvents = MutableSharedFlow<SignalAlertEvent>(extraBufferCapacity = 16)
+    val signalEvents: SharedFlow<SignalAlertEvent> = _signalEvents.asSharedFlow()
+
+    // Key -> (fingerprint, lastNotifiedMs) to prevent duplicate alerts for the same setup
+    private val notifiedSignals = mutableMapOf<String, Pair<String, Long>>()
+    private var watchlistJob: Job? = null
+
     private var wsJob: Job? = null
     private var lastSmcConfig: SmcConfig = SmcConfig()
 
@@ -109,10 +131,17 @@ class TradingViewModel(
 
     private fun startTickerAndSessionLoop() {
         viewModelScope.launch {
+            delay(5_000L)
+            checkWatchlistSignals(silent = true)
+            var tick = 0
             while (isActive) {
                 delay(30_000L)
+                tick++
                 _state.update { it.copy(sessions = SessionEngine.evaluateSessions()) }
                 refreshQuotes(silent = true)
+                if (tick % 2 == 0) {
+                    checkWatchlistSignals(silent = true)
+                }
             }
         }
     }
@@ -176,6 +205,7 @@ class TradingViewModel(
             val res = marketService.fetchCandles(inst, tf, limit = 180, forceRefresh = force)
             res.onSuccess { candles ->
                 val smc = SmcEngine.analyze(inst.symbol, tf.code, candles, lastSmcConfig)
+                val chartPlan = MtfEngine.buildChartTradePlan(inst.symbol, smc)
                 val sessLevels = SessionEngine.computeSessionLevels(candles)
                 _state.update {
                     it.copy(
@@ -183,6 +213,7 @@ class TradingViewModel(
                         candlesLoading = false,
                         candlesError = null,
                         smcResult = smc,
+                        chartSignalPlan = chartPlan,
                         sessionLevels = sessLevels
                     )
                 }
@@ -193,7 +224,8 @@ class TradingViewModel(
                         candles = emptyList(),
                         candlesLoading = false,
                         candlesError = err.localizedMessage ?: "Unable to load candles for ${inst.symbol}.",
-                        smcResult = null
+                        smcResult = null,
+                        chartSignalPlan = null
                     )
                 }
             }
@@ -220,10 +252,14 @@ class TradingViewModel(
                     val newSmc = if (live.closed || st.smcResult == null) {
                         SmcEngine.analyze(inst.symbol, tf.code, trimmed, lastSmcConfig)
                     } else st.smcResult
+                    val newChartPlan = if (newSmc != null && (live.closed || st.chartSignalPlan == null)) {
+                        MtfEngine.buildChartTradePlan(inst.symbol, newSmc)
+                    } else st.chartSignalPlan
                     st.copy(
                         candles = trimmed,
                         quotes = quotes,
                         smcResult = newSmc,
+                        chartSignalPlan = newChartPlan,
                         wsConnected = true
                     )
                 }
@@ -276,16 +312,90 @@ class TradingViewModel(
             val mtfSmc = SmcEngine.analyze(inst.symbol, cfg.middleTf.code, mtfRes.getOrThrow(), lastSmcConfig)
             val etfSmc = SmcEngine.analyze(inst.symbol, cfg.entryTf.code, etfRes.getOrThrow(), lastSmcConfig)
             val result = MtfEngine.analyze(inst.symbol, cfg, dtfSmc, mtfSmc, etfSmc)
-            _state.update { it.copy(mtfLoading = false, mtfResult = result, mtfError = null) }
+            _state.update {
+                val updatedWatch = if (inst.symbol in preferences.value.watchlistSymbols) {
+                    it.watchlistSignals + (inst.symbol to result)
+                } else it.watchlistSignals
+                it.copy(mtfLoading = false, mtfResult = result, mtfError = null, watchlistSignals = updatedWatch)
+            }
+            maybeNotifyIfWatched(result)
         }
+    }
+
+    fun toggleWatchlist(symbol: String) {
+        viewModelScope.launch {
+            val clean = symbol.trim().uppercase()
+            val added = preferencesStore.toggleWatchlistSymbol(clean)
+            if (added) {
+                checkWatchlistSignals(silent = false, onlySymbol = clean)
+            } else {
+                _state.update { it.copy(watchlistSignals = it.watchlistSignals - clean) }
+                notifiedSignals.remove(clean)
+            }
+        }
+    }
+
+    fun checkWatchlistSignals(silent: Boolean = false, onlySymbol: String? = null) {
+        val watched = preferences.value.watchlistSymbols
+        if (watched.isEmpty()) {
+            _state.update { it.copy(watchlistSignals = emptyMap(), watchlistChecking = false) }
+            return
+        }
+        val targets = if (onlySymbol != null) listOf(onlySymbol) else watched.toList()
+        if (onlySymbol == null && watchlistJob?.isActive == true) return
+        val job = viewModelScope.launch {
+            if (!silent) _state.update { it.copy(watchlistChecking = true) }
+            val cfg = _state.value.mtfConfig
+            val updatedMap = _state.value.watchlistSignals.filterKeys { it in watched }.toMutableMap()
+            for (sym in targets) {
+                val inst = SupportedInstruments.bySymbol(sym)
+                if (inst.provider != ProviderType.BINANCE_PUBLIC &&
+                    inst.provider != ProviderType.DERIV_PUBLIC &&
+                    inst.provider != ProviderType.TWELVE_DATA
+                ) continue
+                val d = marketService.fetchCandles(inst, cfg.directionTf, 120).getOrNull() ?: continue
+                val m = marketService.fetchCandles(inst, cfg.middleTf, 120).getOrNull() ?: continue
+                val e = marketService.fetchCandles(inst, cfg.entryTf, 120).getOrNull() ?: continue
+                val res = MtfEngine.analyze(
+                    inst.symbol,
+                    cfg,
+                    SmcEngine.analyze(inst.symbol, cfg.directionTf.code, d, lastSmcConfig),
+                    SmcEngine.analyze(inst.symbol, cfg.middleTf.code, m, lastSmcConfig),
+                    SmcEngine.analyze(inst.symbol, cfg.entryTf.code, e, lastSmcConfig)
+                )
+                updatedMap[inst.symbol] = res
+                maybeNotifyIfWatched(res)
+                delay(150L)
+            }
+            _state.update { it.copy(watchlistSignals = updatedMap, watchlistChecking = false) }
+        }
+        if (onlySymbol == null) watchlistJob = job
+    }
+
+    private fun maybeNotifyIfWatched(result: MtfAnalysisResult) {
+        if (result.symbol !in preferences.value.watchlistSymbols) return
+        if (!preferences.value.notificationsEnabled) return
+        val plan = result.tradePlan ?: return
+        if (result.status != SetupStatus.CONFIRMED && result.status != SetupStatus.DEVELOPING) return
+
+        val fingerprint = "${plan.direction.name}_${FormatUtils.formatPrice(plan.entryMid, result.symbol)}_${FormatUtils.formatPrice(plan.stopLoss, result.symbol)}_${FormatUtils.formatPrice(plan.takeProfit1, result.symbol)}"
+        val now = System.currentTimeMillis()
+        val prev = notifiedSignals[result.symbol]
+        if (prev != null && (prev.first == fingerprint || now - prev.second < 30 * 60_000L)) {
+            return
+        }
+        notifiedSignals[result.symbol] = fingerprint to now
+        _signalEvents.tryEmit(SignalAlertEvent(result.symbol, result.status, plan))
     }
 
     fun runMarketScanner() {
         viewModelScope.launch {
             _state.update { it.copy(scannerLoading = true) }
             val cfg = _state.value.mtfConfig
+            val watched = preferences.value.watchlistSymbols
+            val watchMap = _state.value.watchlistSignals.toMutableMap()
             val rows = mutableListOf<ScannerRow>()
-            for (inst in SupportedInstruments.liveSymbols) {
+            for (inst in SupportedInstruments.scannerSymbols) {
                 val d = marketService.fetchCandles(inst, cfg.directionTf, 120).getOrNull() ?: continue
                 val m = marketService.fetchCandles(inst, cfg.middleTf, 120).getOrNull() ?: continue
                 val e = marketService.fetchCandles(inst, cfg.entryTf, 120).getOrNull() ?: continue
@@ -297,8 +407,26 @@ class TradingViewModel(
                     SmcEngine.analyze(inst.symbol, cfg.entryTf.code, e, lastSmcConfig)
                 )
                 rows += ScannerRow(inst, _state.value.quotes[inst.symbol], res)
+                if (inst.symbol in watched) {
+                    watchMap[inst.symbol] = res
+                    maybeNotifyIfWatched(res)
+                }
             }
-            _state.update { it.copy(scannerRows = rows, scannerLoading = false) }
+            val sorted = rows.sortedWith(
+                compareBy<ScannerRow>(
+                    { it.mtf.tradePlan == null },
+                    {
+                        when (it.mtf.status) {
+                            SetupStatus.CONFIRMED -> 0
+                            SetupStatus.DEVELOPING -> 1
+                            SetupStatus.WAITING -> 2
+                            SetupStatus.INVALIDATED -> 3
+                            SetupStatus.NO_TRADE -> 4
+                        }
+                    }
+                )
+            )
+            _state.update { it.copy(scannerRows = sorted, watchlistSignals = watchMap, scannerLoading = false) }
         }
     }
 
@@ -427,7 +555,8 @@ class TradingViewModel(
         val candles = _state.value.candles
         if (candles.isNotEmpty()) {
             val smc = SmcEngine.analyze(_state.value.selectedSymbol, _state.value.selectedTimeframe.code, candles, lastSmcConfig)
-            _state.update { it.copy(smcResult = smc) }
+            val chartPlan = MtfEngine.buildChartTradePlan(_state.value.selectedSymbol, smc)
+            _state.update { it.copy(smcResult = smc, chartSignalPlan = chartPlan) }
         }
     }
 

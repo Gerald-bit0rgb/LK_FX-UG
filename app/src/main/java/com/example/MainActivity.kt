@@ -1,10 +1,14 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -67,6 +71,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.FormatUtils
+import com.example.core.SignalNotificationHelper
 import com.example.core.configureAppCheck
 import com.example.data.firebase.LkFxRepository
 import com.example.data.firebase.signOutUser
@@ -80,6 +86,7 @@ import com.example.ui.screens.MoreToolsHubScreen
 import com.example.ui.screens.ScannerSignalsScreen
 import com.example.data.model.AppNotification
 import com.example.data.model.JournalTrade
+import com.example.data.model.MarketBias
 import com.example.data.model.PriceAlert
 import com.example.data.model.SavedDrawing
 import com.example.domain.engine.JournalAnalytics
@@ -308,6 +315,47 @@ private fun AuthenticatedTerminal(
         }
     }
 
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val handleToggleWatchlist: (String) -> Unit = { sym ->
+        val adding = sym !in prefs.watchlistSymbols
+        tradingVm.toggleWatchlist(sym)
+        if (adding && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !SignalNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (adding) "$sym added to Signal Watchlist." else "$sym removed from Signal Watchlist."
+            )
+        }
+    }
+
+    // Dispatch device notifications + in-app alert banner whenever a watched pair triggers a BUY/SELL signal
+    LaunchedEffect(tradingVm, userVm) {
+        SignalNotificationHelper.ensureChannel(context)
+        tradingVm.signalEvents.collect { evt ->
+            SignalNotificationHelper.notifyTradeSignal(
+                context = context,
+                symbol = evt.symbol,
+                statusLabel = evt.status.label,
+                plan = evt.plan
+            )
+            val side = if (evt.plan.direction == MarketBias.BULLISH) "BUY" else "SELL"
+            val entry = FormatUtils.formatPrice(evt.plan.entryMid, evt.symbol)
+            val sl = FormatUtils.formatPrice(evt.plan.stopLoss, evt.symbol)
+            val tp1 = FormatUtils.formatPrice(evt.plan.takeProfit1, evt.symbol)
+            val tp2 = FormatUtils.formatPrice(evt.plan.takeProfit2, evt.symbol)
+            val summary = "$side Entry $entry · SL $sl · TP1 $tp1 · TP2 $tp2"
+            userVm?.logSignalNotification(
+                symbol = evt.symbol,
+                title = "${evt.symbol} $side Signal (${evt.status.label})",
+                message = summary
+            )
+            snackbarHostState.showSnackbar("${evt.symbol}: $summary")
+        }
+    }
+
     // Monitor live quotes against user's active price alerts
     LaunchedEffect(marketState.quotes, userVm) {
         if (userVm != null && marketState.quotes.isNotEmpty()) {
@@ -337,7 +385,9 @@ private fun AuthenticatedTerminal(
                     performance = performance,
                     activeAlertsCount = activeAlertsCount,
                     unreadNotifsCount = unreadNotifsCount,
+                    watchlistSymbols = prefs.watchlistSymbols,
                     onSelectSymbol = { tradingVm.selectInstrument(it) },
+                    onToggleWatchlist = handleToggleWatchlist,
                     onRefresh = {
                         tradingVm.refreshQuotes()
                         tradingVm.loadSelectedChart(force = true)
@@ -358,12 +408,14 @@ private fun AuthenticatedTerminal(
                     tzId = prefs.timezoneId,
                     overlays = prefs.overlays,
                     savedDrawings = savedDrawings,
+                    watchlistSymbols = prefs.watchlistSymbols,
                     onSelectSymbol = { tradingVm.selectInstrument(it) },
                     onSelectTimeframe = { tradingVm.selectTimeframe(it) },
                     onRefresh = { tradingVm.loadSelectedChart(force = true) },
                     onUpdateOverlays = { tradingVm.updateOverlays(it) },
                     onSaveDrawing = { if (userVm != null) userVm.saveDrawing(it) else showGuestHint() },
-                    onDeleteDrawing = { if (userVm != null) userVm.deleteDrawing(it) else showGuestHint() }
+                    onDeleteDrawing = { if (userVm != null) userVm.deleteDrawing(it) else showGuestHint() },
+                    onToggleWatchlist = handleToggleWatchlist
                 )
                 TerminalTab.ANALYSIS -> AnalysisScreen(
                     state = marketState,
@@ -376,7 +428,10 @@ private fun AuthenticatedTerminal(
                 )
                 TerminalTab.SIGNALS -> ScannerSignalsScreen(
                     state = marketState,
+                    watchlistSymbols = prefs.watchlistSymbols,
                     onRunScan = { tradingVm.runMarketScanner() },
+                    onCheckWatchlist = { tradingVm.checkWatchlistSignals(silent = false) },
+                    onToggleWatchlist = handleToggleWatchlist,
                     onInspectSymbol = {
                         tradingVm.selectInstrument(it)
                         currentTab = TerminalTab.CHARTS

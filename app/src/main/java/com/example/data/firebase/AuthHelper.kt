@@ -3,7 +3,10 @@ package com.example.data.firebase
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -34,6 +37,24 @@ private fun resolveWebClientId(context: Context): String? {
     val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
     if (resId == 0) return null
     return context.getString(resId).takeIf { it.isNotBlank() }
+}
+
+@Suppress("DEPRECATION")
+private fun getAppSha1(context: Context): String? = try {
+    val pm = context.packageManager
+    val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+    } else {
+        val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+        info.signatures?.firstOrNull()?.toByteArray()
+    }
+    certBytes?.let { bytes ->
+        MessageDigest.getInstance("SHA-1").digest(bytes)
+            .joinToString(":") { "%02X".format(it) }
+    }
+} catch (_: Exception) {
+    null
 }
 
 fun attemptAutoSignIn(
@@ -122,6 +143,8 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             val msg = e.message.orEmpty()
+            val sha1 = getAppSha1(context)
+            val shaPart = if (sha1 != null) "\nAPK SHA-1: $sha1" else ""
             val isConfigError = msg.contains("28444") ||
                 msg.contains("developer", ignoreCase = true) ||
                 msg.contains("reauth", ignoreCase = true) ||
@@ -129,8 +152,9 @@ fun onGoogleSignInClicked(
                 msg.contains("fingerprint", ignoreCase = true) ||
                 msg.contains("SHA", ignoreCase = true)
             if (isConfigError) {
-                onAuthError("Sign-In config mismatch ($msg). Register this APK's SHA-1/SHA-256 in Firebase Console.")
+                onAuthError("Sign-In config mismatch ($msg). Register this APK's SHA-1 in Firebase Console.$shaPart")
             } else {
+                onAuthError("Sign-In was cancelled or rejected after account selection. If you tapped your account and nothing happened, this APK's signing SHA-1 is not registered in Firebase.$shaPart")
                 onAuthCancelled()
             }
         } catch (e: CancellationException) {

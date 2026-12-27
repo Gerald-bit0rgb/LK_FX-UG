@@ -231,4 +231,13 @@ object SupportedInstruments {
 
     val liveSymbols: List<Instrument> =
         list.filter { it.provider == ProviderType.BINANCE_PUBLIC }
+
+    val scannerSymbols: List<Instrument> =
+        list.filter { inst ->
+            inst.provider == ProviderType.BINANCE_PUBLIC ||
+                inst.symbol in setOf(
+                    "V75", "V100", "V75_1S", "BOOM1000", "CRASH1000", "STEP",
+                    "EURUSD", "GBPUSD", "USDJPY", "GBPJPY", "AUDUSD", "EURJPY"
+                )
+        }
 }

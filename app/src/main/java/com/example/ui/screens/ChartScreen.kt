@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
 import com.example.core.TimeUtils
@@ -46,6 +49,7 @@ import com.example.data.local.ChartOverlaySettings
 import com.example.data.model.Candle
 import com.example.data.model.DrawingType
 import com.example.data.model.FeedStatus
+import com.example.data.model.MarketBias
 import com.example.data.model.SavedDrawing
 import com.example.data.model.SupportedInstruments
 import com.example.data.model.Timeframe
@@ -54,6 +58,12 @@ import com.example.ui.components.ErrorStateView
 import com.example.ui.components.FeedStatusBadge
 import com.example.ui.components.InteractiveCandlestickChart
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.MetricCell
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.BearishRed
+import com.example.ui.theme.BearishRedMuted
+import com.example.ui.theme.BullishGreen
+import com.example.ui.theme.BullishGreenMuted
 import com.example.ui.theme.CyanInfo
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
@@ -72,17 +82,27 @@ fun ChartScreen(
     tzId: String,
     overlays: ChartOverlaySettings,
     savedDrawings: List<SavedDrawing>,
+    watchlistSymbols: Set<String> = emptySet(),
     onSelectSymbol: (String) -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
     onRefresh: () -> Unit,
     onUpdateOverlays: (ChartOverlaySettings) -> Unit,
     onSaveDrawing: (SavedDrawing) -> Unit,
-    onDeleteDrawing: (String) -> Unit
+    onDeleteDrawing: (String) -> Unit,
+    onToggleWatchlist: (String) -> Unit = {}
 ) {
     var symbolMenuOpen by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
     var activeTool by remember { mutableStateOf<DrawingType?>(null) }
     var hoveredCandle by remember { mutableStateOf<Candle?>(null) }
+    val isWatched = state.selectedSymbol in watchlistSymbols
+    val mtfMatch = state.mtfResult?.takeIf { it.symbol.equals(state.selectedSymbol, ignoreCase = true) }
+    val activePlan = mtfMatch?.tradePlan ?: state.chartSignalPlan
+    val signalBadgeText = when {
+        mtfMatch?.tradePlan != null -> "MTF ${mtfMatch.status.label.uppercase()}"
+        state.chartSignalPlan != null -> "CHART ${state.selectedTimeframe.code}"
+        else -> null
+    }
 
     val symbolDrawings = savedDrawings.filter {
         it.symbol.equals(state.selectedSymbol, true) && it.timeframe == state.selectedTimeframe.code
@@ -130,6 +150,16 @@ fun ChartScreen(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { onToggleWatchlist(state.selectedSymbol) },
+                    modifier = Modifier.testTag("chart_watchlist_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (isWatched) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (isWatched) "Remove from signal watchlist" else "Add to signal watchlist",
+                        tint = if (isWatched) GoldAccent else TextSecondary
+                    )
+                }
                 Box {
                     IconButton(onClick = { layersOpen = true }, modifier = Modifier.testTag("chart_layers_button")) {
                         Icon(Icons.Outlined.Layers, contentDescription = "SMC Overlay Layers", tint = CyanInfo)
@@ -204,6 +234,72 @@ fun ChartScreen(
             state.smcResult?.let { BiasBadge(it.bias) }
         }
 
+        // Visible Chart-Grounded BUY / SELL Signal Strip
+        if (activePlan != null) {
+            val isBuy = activePlan.direction == MarketBias.BULLISH
+            val accent = if (isBuy) BullishGreen else BearishRed
+            val bg = if (isBuy) BullishGreenMuted else BearishRedMuted
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ObsidianSurface)
+                    .border(1.dp, accent.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("chart_signal_banner")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusPill(
+                            text = if (isBuy) "BUY SIGNAL" else "SELL SIGNAL",
+                            color = accent,
+                            backgroundColor = bg,
+                            showDot = true
+                        )
+                        if (signalBadgeText != null) {
+                            StatusPill(
+                                text = signalBadgeText,
+                                color = CyanInfo,
+                                backgroundColor = ObsidianSurfaceVariant
+                            )
+                        }
+                    }
+                    Text(
+                        text = "R:R ${FormatUtils.formatRatio(activePlan.riskRewardTp2)}",
+                        style = MonoPriceSmall.copy(fontWeight = FontWeight.Bold),
+                        color = accent
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricCell("Entry", FormatUtils.formatPrice(activePlan.entryMid, state.selectedSymbol), GoldAccent, Modifier.weight(1f))
+                    MetricCell("SL", FormatUtils.formatPrice(activePlan.stopLoss, state.selectedSymbol), BearishRed, Modifier.weight(1f))
+                    MetricCell("TP1", FormatUtils.formatPrice(activePlan.takeProfit1, state.selectedSymbol), CyanInfo, Modifier.weight(1f))
+                    MetricCell("TP2", FormatUtils.formatPrice(activePlan.takeProfit2, state.selectedSymbol), BullishGreen, Modifier.weight(1f))
+                }
+            }
+        } else if (state.smcResult != null && !state.candlesLoading) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ObsidianSurface)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Chart Signal (${state.selectedTimeframe.code}): ${state.smcResult.bias.label} — awaiting directional BOS/CHOCH & swing structure",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
         // Interactive Candlestick Chart Canvas
         Box(
             modifier = Modifier
@@ -247,6 +343,7 @@ fun ChartScreen(
                         activeTool = null
                     },
                     onCrosshairCandle = { hoveredCandle = it },
+                    activeTradePlan = activePlan,
                     modifier = Modifier.fillMaxSize()
                 )
             }

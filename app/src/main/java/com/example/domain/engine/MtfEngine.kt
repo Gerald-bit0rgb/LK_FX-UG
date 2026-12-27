@@ -187,6 +187,26 @@ object MtfEngine {
         }
     }
 
+    /**
+     * Computes a chart-grounded trade plan directly from the active chart timeframe's SMC analysis
+     * so users always see actionable Buy/Sell Entry, SL, TP1, and TP2 levels on the Chart tab
+     * whenever the chart has directional structure.
+     */
+    fun buildChartTradePlan(
+        symbol: String,
+        smc: SmcAnalysisResult
+    ): TradePlan? {
+        if (smc.bias != MarketBias.BULLISH && smc.bias != MarketBias.BEARISH) return null
+        return buildTradePlan(
+            symbol = symbol,
+            bias = smc.bias,
+            config = MtfConfig(),
+            dtf = smc,
+            mtf = smc,
+            etf = smc
+        )?.copy(timeframe = smc.timeframe)
+    }
+
     private fun buildTradePlan(
         symbol: String,
         bias: MarketBias,
@@ -205,23 +225,46 @@ object MtfEngine {
             val poiOb = (etf.activeOrderBlocks + mtf.activeOrderBlocks)
                 .lastOrNull { it.direction == MarketBias.BULLISH && it.upper <= currentPrice * 1.02 }
 
-            val entryLow = poiOb?.lower ?: poiFvg?.lower ?: etf.lastConfirmedSwingLow?.price ?: return null
-            val entryHigh = poiOb?.upper ?: poiFvg?.upper ?: currentPrice
+            val rawLow = poiOb?.lower ?: poiFvg?.lower ?: etf.lastConfirmedSwingLow?.price ?: return null
+            val rawHigh = poiOb?.upper ?: poiFvg?.upper ?: currentPrice
+            val entryLow = minOf(rawLow, rawHigh)
+            val entryHigh = maxOf(rawLow, rawHigh)
             val entryMid = (entryLow + entryHigh) / 2.0
 
             val swingStop = etf.lastConfirmedSwingLow?.price ?: mtf.lastConfirmedSwingLow?.price ?: entryLow
             val stopLoss = minOf(swingStop, entryLow) * 0.9985
-            val takeProfit = dtf.lastConfirmedSwingHigh?.price
-                ?: mtf.lastConfirmedSwingHigh?.price
-                ?: return null
+            val risk = (entryMid - stopLoss).takeIf { it > 0.0 } ?: return null
 
-            val rr = calculateRiskReward(MarketBias.BULLISH, entryMid, stopLoss, takeProfit) ?: return null
+            val structuralHighs = buildList {
+                dtf.lastConfirmedSwingHigh?.price?.let(::add)
+                mtf.lastConfirmedSwingHigh?.price?.let(::add)
+                etf.lastConfirmedSwingHigh?.price?.let(::add)
+                dtf.externalSwings.filter { it.type == com.example.data.model.SwingType.HIGH }.forEach { add(it.price) }
+                mtf.externalSwings.filter { it.type == com.example.data.model.SwingType.HIGH }.forEach { add(it.price) }
+                etf.externalSwings.filter { it.type == com.example.data.model.SwingType.HIGH }.forEach { add(it.price) }
+                (dtf.liquidityLevels + mtf.liquidityLevels)
+                    .filter { it.side.name == "BUY_SIDE" && !it.swept }
+                    .forEach { add(it.price) }
+            }.filter { it > entryMid + risk * 0.5 }.distinct().sorted()
+
+            val dtfHighTarget = dtf.lastConfirmedSwingHigh?.price?.takeIf { it > entryMid + risk * 0.5 }
+            val tp2 = dtfHighTarget
+                ?: structuralHighs.lastOrNull()
+                ?: (entryMid + risk * 3.0)
+            val tp1Candidate = structuralHighs.firstOrNull { it >= entryMid + risk * 0.75 && it < tp2 * 0.9985 }
+            val tp1 = tp1Candidate ?: if (structuralHighs.isEmpty()) (entryMid + risk * 1.5) else (entryMid + (tp2 - entryMid) * 0.5)
+
+            val rr1 = calculateRiskReward(MarketBias.BULLISH, entryMid, stopLoss, tp1) ?: 0.0
+            val rr2 = calculateRiskReward(MarketBias.BULLISH, entryMid, stopLoss, tp2) ?: return null
             if (poiOb != null) evidence += "Bullish OB (${poiOb.timeframe}) ${FormatUtils.formatPrice(poiOb.lower, symbol)}–${FormatUtils.formatPrice(poiOb.upper, symbol)}"
             if (poiFvg != null) evidence += "Unmitigated Bullish FVG (${poiFvg.timeframe}) midpoint ${FormatUtils.formatPrice(poiFvg.midpoint, symbol)}"
             etf.structureEvents.lastOrNull { it.direction == MarketBias.BULLISH && it.tier == StructureTier.EXTERNAL }?.let {
                 evidence += "${it.type.label} on ${it.timeframe} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}"
             }
-            if (evidence.isEmpty()) evidence += "Derived from ${config.directionTf.code} / ${config.entryTf.code} confirmed swings"
+            if (structuralHighs.isEmpty()) {
+                evidence += "Breakout extension 1.5R / 3.0R"
+            }
+            evidence += "TP1 ${FormatUtils.formatPrice(tp1, symbol)} (${FormatUtils.formatRatio(rr1)}) · TP2 ${FormatUtils.formatPrice(tp2, symbol)} (${FormatUtils.formatRatio(rr2)})"
 
             return TradePlan(
                 symbol = symbol,
@@ -230,8 +273,12 @@ object MtfEngine {
                 entryZoneHigh = entryHigh,
                 entryMid = entryMid,
                 stopLoss = stopLoss,
-                takeProfit = takeProfit,
-                riskReward = rr,
+                takeProfit = tp2,
+                takeProfit1 = tp1,
+                takeProfit2 = tp2,
+                riskReward = rr2,
+                riskRewardTp1 = rr1,
+                riskRewardTp2 = rr2,
                 invalidationLevel = stopLoss,
                 timeframe = config.entryTf.code,
                 evidence = evidence,
@@ -243,23 +290,46 @@ object MtfEngine {
             val poiOb = (etf.activeOrderBlocks + mtf.activeOrderBlocks)
                 .lastOrNull { it.direction == MarketBias.BEARISH && it.lower >= currentPrice * 0.98 }
 
-            val entryHigh = poiOb?.upper ?: poiFvg?.upper ?: etf.lastConfirmedSwingHigh?.price ?: return null
-            val entryLow = poiOb?.lower ?: poiFvg?.lower ?: currentPrice
+            val rawHigh = poiOb?.upper ?: poiFvg?.upper ?: etf.lastConfirmedSwingHigh?.price ?: return null
+            val rawLow = poiOb?.lower ?: poiFvg?.lower ?: currentPrice
+            val entryLow = minOf(rawLow, rawHigh)
+            val entryHigh = maxOf(rawLow, rawHigh)
             val entryMid = (entryLow + entryHigh) / 2.0
 
             val swingStop = etf.lastConfirmedSwingHigh?.price ?: mtf.lastConfirmedSwingHigh?.price ?: entryHigh
             val stopLoss = maxOf(swingStop, entryHigh) * 1.0015
-            val takeProfit = dtf.lastConfirmedSwingLow?.price
-                ?: mtf.lastConfirmedSwingLow?.price
-                ?: return null
+            val risk = (stopLoss - entryMid).takeIf { it > 0.0 } ?: return null
 
-            val rr = calculateRiskReward(MarketBias.BEARISH, entryMid, stopLoss, takeProfit) ?: return null
+            val structuralLows = buildList {
+                dtf.lastConfirmedSwingLow?.price?.let(::add)
+                mtf.lastConfirmedSwingLow?.price?.let(::add)
+                etf.lastConfirmedSwingLow?.price?.let(::add)
+                dtf.externalSwings.filter { it.type == com.example.data.model.SwingType.LOW }.forEach { add(it.price) }
+                mtf.externalSwings.filter { it.type == com.example.data.model.SwingType.LOW }.forEach { add(it.price) }
+                etf.externalSwings.filter { it.type == com.example.data.model.SwingType.LOW }.forEach { add(it.price) }
+                (dtf.liquidityLevels + mtf.liquidityLevels)
+                    .filter { it.side.name == "SELL_SIDE" && !it.swept }
+                    .forEach { add(it.price) }
+            }.filter { it > 0.0 && it < entryMid - risk * 0.5 }.distinct().sortedDescending()
+
+            val dtfLowTarget = dtf.lastConfirmedSwingLow?.price?.takeIf { it > 0.0 && it < entryMid - risk * 0.5 }
+            val tp2 = (dtfLowTarget
+                ?: structuralLows.lastOrNull()
+                ?: (entryMid - risk * 3.0).coerceAtLeast(entryMid * 0.05))
+            val tp1Candidate = structuralLows.firstOrNull { it <= entryMid - risk * 0.75 && it > tp2 * 1.0015 }
+            val tp1 = tp1Candidate ?: if (structuralLows.isEmpty()) (entryMid - risk * 1.5).coerceAtLeast(tp2) else (entryMid - (entryMid - tp2) * 0.5)
+
+            val rr1 = calculateRiskReward(MarketBias.BEARISH, entryMid, stopLoss, tp1) ?: 0.0
+            val rr2 = calculateRiskReward(MarketBias.BEARISH, entryMid, stopLoss, tp2) ?: return null
             if (poiOb != null) evidence += "Bearish OB (${poiOb.timeframe}) ${FormatUtils.formatPrice(poiOb.lower, symbol)}–${FormatUtils.formatPrice(poiOb.upper, symbol)}"
             if (poiFvg != null) evidence += "Unmitigated Bearish FVG (${poiFvg.timeframe}) midpoint ${FormatUtils.formatPrice(poiFvg.midpoint, symbol)}"
             etf.structureEvents.lastOrNull { it.direction == MarketBias.BEARISH && it.tier == StructureTier.EXTERNAL }?.let {
                 evidence += "${it.type.label} on ${it.timeframe} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}"
             }
-            if (evidence.isEmpty()) evidence += "Derived from ${config.directionTf.code} / ${config.entryTf.code} confirmed swings"
+            if (structuralLows.isEmpty()) {
+                evidence += "Breakout extension 1.5R / 3.0R"
+            }
+            evidence += "TP1 ${FormatUtils.formatPrice(tp1, symbol)} (${FormatUtils.formatRatio(rr1)}) · TP2 ${FormatUtils.formatPrice(tp2, symbol)} (${FormatUtils.formatRatio(rr2)})"
 
             return TradePlan(
                 symbol = symbol,
@@ -268,8 +338,12 @@ object MtfEngine {
                 entryZoneHigh = entryHigh,
                 entryMid = entryMid,
                 stopLoss = stopLoss,
-                takeProfit = takeProfit,
-                riskReward = rr,
+                takeProfit = tp2,
+                takeProfit1 = tp1,
+                takeProfit2 = tp2,
+                riskReward = rr2,
+                riskRewardTp1 = rr1,
+                riskRewardTp2 = rr2,
                 invalidationLevel = stopLoss,
                 timeframe = config.entryTf.code,
                 evidence = evidence,
