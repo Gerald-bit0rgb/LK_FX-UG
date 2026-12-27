@@ -1,0 +1,375 @@
+package com.example
+
+import com.example.data.model.BreakMethod
+import com.example.data.model.Candle
+import com.example.data.model.JournalTrade
+import com.example.data.model.MarketBias
+import com.example.data.model.MitigationStatus
+import com.example.data.model.MtfConfig
+import com.example.data.model.RiskConfig
+import com.example.data.model.SetupStatus
+import com.example.data.model.SmcConfig
+import com.example.data.model.StructureEventType
+import com.example.data.model.StructureTier
+import com.example.data.model.SwingType
+import com.example.data.model.Timeframe
+import com.example.domain.engine.JournalAnalytics
+import com.example.domain.engine.MtfEngine
+import com.example.domain.engine.SessionEngine
+import com.example.domain.engine.SmcEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.Calendar
+import java.util.TimeZone
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class LkFxEngineTest {
+
+    private fun makeCandle(
+        index: Int,
+        open: Double,
+        high: Double,
+        low: Double,
+        close: Double,
+        closed: Boolean = true,
+        stepMs: Long = 3_600_000L,
+        baseMs: Long = 1_700_000_000_000L
+    ): Candle {
+        val openMs = baseMs + index * stepMs
+        return Candle(
+            openTimeMs = openMs,
+            closeTimeMs = openMs + stepMs - 1,
+            open = open,
+            high = high,
+            low = low,
+            close = close,
+            volume = 100.0,
+            closed = closed
+        )
+    }
+
+    private fun buildBullishSeries(): List<Candle> {
+        // Explicit wave creating confirmed swings and bullish break above 106
+        val prices = listOf(
+            // idx, o, h, l, c
+            listOf(98.0, 99.0, 97.5, 98.5),   // 0
+            listOf(98.5, 100.0, 98.0, 99.5),  // 1
+            listOf(99.5, 101.0, 99.0, 100.5), // 2
+            listOf(100.5, 103.0, 100.0, 102.5), // 3
+            listOf(102.5, 106.0, 102.0, 105.0), // 4 swing high 106
+            listOf(105.0, 105.2, 103.0, 103.5), // 5
+            listOf(103.5, 103.8, 101.5, 102.0), // 6
+            listOf(102.0, 102.5, 100.5, 101.0), // 7
+            listOf(101.0, 101.5, 99.5, 100.8),  // 8 swing low 99.5
+            listOf(100.8, 102.5, 100.5, 102.0), // 9
+            listOf(102.0, 104.0, 101.8, 103.6), // 10
+            listOf(103.6, 105.5, 103.2, 105.0), // 11
+            listOf(105.0, 109.0, 104.8, 108.5), // 12 strong BOS close above 106 + bullish FVG
+            listOf(108.5, 110.5, 107.8, 110.0), // 13
+            listOf(110.0, 112.0, 109.0, 111.2), // 14
+            listOf(111.2, 111.5, 108.5, 109.0), // 15
+            listOf(109.0, 109.2, 106.8, 107.2), // 16
+            listOf(107.2, 107.5, 105.5, 106.5), // 17 HL swing low 105.5
+            listOf(106.5, 108.8, 106.2, 108.5), // 18
+            listOf(108.5, 111.0, 108.0, 110.5), // 19
+            listOf(110.5, 114.5, 110.0, 114.0), // 20 HH break
+            listOf(114.0, 116.0, 113.5, 115.2)  // 21
+        )
+        return prices.mapIndexed { i, p -> makeCandle(i, p[0], p[1], p[2], p[3]) }
+    }
+
+    private fun buildBearishSeries(): List<Candle> {
+        val base = buildBullishSeries()
+        // Mirror around 200 to produce clean downtrend
+        return base.map { c ->
+            c.copy(
+                open = 220.0 - c.open,
+                high = 220.0 - c.low,
+                low = 220.0 - c.high,
+                close = 220.0 - c.close
+            )
+        }
+    }
+
+    // --- SmcEngine tests ---
+
+    @Test
+    fun `smc engine handles insufficient history safely`() {
+        val tiny = (0 until 5).map { makeCandle(it, 100.0, 101.0, 99.0, 100.5) }
+        val result = SmcEngine.analyze("BTCUSDT", "H1", tiny)
+        assertEquals(MarketBias.UNCLEAR, result.bias)
+        assertTrue(result.structureEvents.isEmpty())
+        assertTrue(result.fvgs.isEmpty())
+    }
+
+    @Test
+    fun `smc engine detects bullish structure and confirmed swings`() {
+        val cfg = SmcConfig(externalLeftBars = 3, externalRightBars = 3, internalLeftBars = 2, internalRightBars = 2)
+        val result = SmcEngine.analyze("BTCUSDT", "H1", buildBullishSeries(), cfg)
+        assertEquals(MarketBias.BULLISH, result.bias)
+        assertTrue(result.externalSwings.any { it.type == SwingType.HIGH && it.confirmed && it.price == 106.0 })
+        assertTrue(result.structureEvents.any { it.tier == StructureTier.EXTERNAL && it.direction == MarketBias.BULLISH && it.type == StructureEventType.BOS })
+        assertNotNull(result.premiumDiscount)
+    }
+
+    @Test
+    fun `smc engine detects bearish structure`() {
+        val cfg = SmcConfig(externalLeftBars = 3, externalRightBars = 3, internalLeftBars = 2, internalRightBars = 2)
+        val result = SmcEngine.analyze("ETHUSDT", "H4", buildBearishSeries(), cfg)
+        assertEquals(MarketBias.BEARISH, result.bias)
+        assertTrue(result.structureEvents.any { it.direction == MarketBias.BEARISH })
+    }
+
+    @Test
+    fun `smc engine distinguishes wick break vs candle close break`() {
+        val candles = listOf(
+            makeCandle(0, 98.0, 99.0, 97.0, 98.5),
+            makeCandle(1, 98.5, 100.0, 98.0, 99.5),
+            makeCandle(2, 99.5, 101.0, 99.0, 100.5),
+            makeCandle(3, 100.5, 105.0, 100.0, 104.0), // Swing high 105
+            makeCandle(4, 104.0, 104.5, 101.0, 102.0),
+            makeCandle(5, 102.0, 102.5, 100.0, 101.0),
+            makeCandle(6, 101.0, 101.8, 99.5, 100.5),
+            makeCandle(7, 100.5, 102.0, 100.0, 101.5),
+            makeCandle(8, 101.5, 104.0, 101.0, 103.5),
+            // Candle 9 wicks above 105 (106.5) but closes BELOW (104.2)
+            makeCandle(9, 103.5, 106.5, 103.0, 104.2),
+            makeCandle(10, 104.2, 104.6, 102.5, 103.0),
+            makeCandle(11, 103.0, 103.2, 101.0, 101.5)
+        )
+        val closeCfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, breakMethod = BreakMethod.CANDLE_CLOSE)
+        val wickCfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, breakMethod = BreakMethod.WICK)
+
+        val closeRes = SmcEngine.analyze("BTCUSDT", "H1", candles, closeCfg)
+        val wickRes = SmcEngine.analyze("BTCUSDT", "H1", candles, wickCfg)
+
+        assertFalse(closeRes.structureEvents.any { it.tier == StructureTier.EXTERNAL && it.direction == MarketBias.BULLISH && it.levelPrice == 105.0 })
+        assertTrue(wickRes.structureEvents.any { it.tier == StructureTier.EXTERNAL && it.direction == MarketBias.BULLISH && it.levelPrice == 105.0 })
+    }
+
+    @Test
+    fun `smc engine detects fvg formation and mitigation states`() {
+        val unmitigated = listOf(
+            makeCandle(0, 100.0, 101.0, 99.0, 100.5),
+            makeCandle(1, 100.5, 108.0, 100.4, 107.5),
+            makeCandle(2, 107.5, 109.0, 105.0, 108.5), // Bullish FVG: [101.0, 105.0]
+            makeCandle(3, 108.5, 109.5, 106.0, 109.0)
+        )
+        val fvg1 = SmcEngine.detectFvgs(unmitigated, "BTCUSDT", "H1", minGapPct = 0.01)
+        assertEquals(1, fvg1.size)
+        assertEquals(MitigationStatus.UNMITIGATED, fvg1.first().mitigation)
+
+        val partial = unmitigated + makeCandle(4, 109.0, 109.0, 103.0, 106.0)
+        val fvg2 = SmcEngine.detectFvgs(partial, "BTCUSDT", "H1", minGapPct = 0.01)
+        assertEquals(MitigationStatus.PARTIAL, fvg2.first().mitigation)
+        assertEquals(50.0, fvg2.first().mitigationPercent, 0.5)
+
+        val mitigated = partial + makeCandle(5, 106.0, 106.2, 100.5, 102.0)
+        val fvg3 = SmcEngine.detectFvgs(mitigated, "BTCUSDT", "H1", minGapPct = 0.01)
+        assertEquals(MitigationStatus.MITIGATED, fvg3.first().mitigation)
+        assertEquals(100.0, fvg3.first().mitigationPercent, 0.1)
+    }
+
+    @Test
+    fun `smc engine detects order blocks and liquidity sweeps`() {
+        val candles = listOf(
+            makeCandle(0, 100.0, 101.0, 99.0, 100.0),
+            makeCandle(1, 100.0, 102.0, 99.5, 101.5),
+            makeCandle(2, 101.5, 106.0, 101.0, 105.0), // Swing high 106
+            makeCandle(3, 105.0, 105.2, 102.5, 103.0),
+            makeCandle(4, 103.0, 103.2, 100.2, 101.0),
+            makeCandle(5, 101.0, 101.5, 99.8, 100.5),  // Swing low 99.8 & bearish origin candle
+            makeCandle(6, 100.5, 107.5, 100.4, 107.2), // Strong bullish displacement + BOS
+            makeCandle(7, 107.2, 110.0, 106.8, 109.5), // Leaves FVG
+            makeCandle(8, 109.5, 111.0, 108.0, 109.0),
+            makeCandle(9, 109.0, 109.2, 99.0, 101.5),  // Sweeps SSL 99.8 and reclaims above
+            makeCandle(10, 101.5, 104.0, 101.0, 103.5),
+            makeCandle(11, 103.5, 105.0, 103.0, 104.5)
+        )
+        val cfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, minFvgPct = 0.01, displacementAtrMultiple = 1.0)
+        val res = SmcEngine.analyze("BTCUSDT", "H1", candles, cfg)
+        assertTrue("Expected at least one OB", res.orderBlocks.isNotEmpty())
+        assertTrue("Expected SSL sweep", res.sweeps.any { it.direction == MarketBias.BULLISH && it.reclaimed })
+    }
+
+    @Test
+    fun `smc engine detects consolidation and avoids look-ahead on unclosed candle`() {
+        val flat = (0 until 24).map { i ->
+            makeCandle(i, 100.0, 100.4, 99.6, 100.0 + if (i % 2 == 0) 0.1 else -0.1)
+        }
+        val flatRes = SmcEngine.analyze("BTCUSDT", "H1", flat)
+        assertTrue(flatRes.consolidation)
+        assertEquals(MarketBias.RANGING, flatRes.bias)
+
+        // Adding a huge unclosed candle must not alter confirmed external swing history
+        val base = buildBullishSeries()
+        val cfg = SmcConfig(externalLeftBars = 3, externalRightBars = 3)
+        val before = SmcEngine.analyze("BTCUSDT", "H1", base, cfg)
+        val withUnclosed = base + makeCandle(22, 115.2, 150.0, 80.0, 145.0, closed = false)
+        val after = SmcEngine.analyze("BTCUSDT", "H1", withUnclosed, cfg)
+
+        assertEquals(before.externalSwings.filter { it.confirmed }, after.externalSwings.filter { it.confirmed })
+        assertEquals(before.structureEvents, after.structureEvents)
+    }
+
+    // --- MtfEngine tests ---
+
+    @Test
+    fun `mtf engine validates hierarchy and risk reward math`() {
+        assertTrue(MtfEngine.isValidHierarchy(MtfConfig(Timeframe.H4, Timeframe.H1, Timeframe.M15)))
+        assertFalse(MtfEngine.isValidHierarchy(MtfConfig(Timeframe.H1, Timeframe.H4, Timeframe.M15)))
+        assertFalse(MtfEngine.isValidHierarchy(MtfConfig(Timeframe.H4, Timeframe.H1, Timeframe.H1)))
+
+        val bullRr = MtfEngine.calculateRiskReward(MarketBias.BULLISH, entry = 100.0, stopLoss = 95.0, takeProfit = 115.0)
+        assertNotNull(bullRr)
+        assertEquals(3.0, bullRr!!, 0.001)
+
+        val bearRr = MtfEngine.calculateRiskReward(MarketBias.BEARISH, entry = 100.0, stopLoss = 105.0, takeProfit = 85.0)
+        assertNotNull(bearRr)
+        assertEquals(3.0, bearRr!!, 0.001)
+
+        assertNull(MtfEngine.calculateRiskReward(MarketBias.BULLISH, entry = 100.0, stopLoss = 105.0, takeProfit = 115.0))
+    }
+
+    @Test
+    fun `mtf engine returns NO_TRADE when hierarchy invalid or direction ranging`() {
+        val flat = (0 until 24).map { i ->
+            makeCandle(i, 100.0, 100.3, 99.7, 100.0)
+        }
+        val flatSmc = SmcEngine.analyze("BTCUSDT", "H4", flat)
+        val mtfRes = MtfEngine.analyze("BTCUSDT", MtfConfig(), flatSmc, flatSmc, flatSmc)
+        assertEquals(SetupStatus.NO_TRADE, mtfRes.status)
+        assertNull(mtfRes.tradePlan)
+
+        val bullSmc = SmcEngine.analyze("BTCUSDT", "H4", buildBullishSeries(), SmcConfig(3, 3, 2, 2))
+        val badHierarchy = MtfEngine.analyze("BTCUSDT", MtfConfig(Timeframe.M15, Timeframe.H1, Timeframe.H4), bullSmc, bullSmc, bullSmc)
+        assertEquals(SetupStatus.NO_TRADE, badHierarchy.status)
+    }
+
+    // --- SessionEngine tests ---
+
+    @Test
+    fun `session engine accurately applies DST for London and New York`() {
+        // Summer: Wednesday July 15, 2026 13:30 UTC
+        // London = BST (UTC+1) -> 14:30 local (OPEN: 08:00-17:00)
+        // New York = EDT (UTC-4) -> 09:30 local (OPEN: 08:00-17:00)
+        val summerCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.JULY, 15, 13, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val summerStatuses = SessionEngine.evaluateSessions(summerCal.timeInMillis)
+        assertTrue(summerStatuses.first { it.name == "London" }.active)
+        assertTrue(summerStatuses.first { it.name == "New York" }.active)
+        assertTrue(SessionEngine.activeOverlaps(summerStatuses).contains("London / New York Overlap"))
+
+        // Winter: Wednesday January 14, 2026 12:30 UTC
+        // London = GMT (UTC+0) -> 12:30 local (OPEN)
+        // New York = EST (UTC-5) -> 07:30 local (CLOSED - opens at 13:00 UTC)
+        val winterCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.JANUARY, 14, 12, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val winterStatuses = SessionEngine.evaluateSessions(winterCal.timeInMillis)
+        assertTrue(winterStatuses.first { it.name == "London" }.active)
+        assertFalse(winterStatuses.first { it.name == "New York" }.active)
+    }
+
+    @Test
+    fun `session engine computes PDH and PDL from previous UTC day candles`() {
+        val todayUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.JULY, 15, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val yesterdayMid = todayUtc - 86_400_000L
+        val candles = listOf(
+            Candle(yesterdayMid - 3_600_000L, yesterdayMid - 1, 100.0, 112.5, 98.2, 105.0),
+            Candle(yesterdayMid, yesterdayMid + 3_599_999L, 105.0, 118.0, 101.0, 110.0),
+            Candle(todayUtc - 3_600_000L, todayUtc - 1, 110.0, 130.0, 108.0, 125.0)
+        )
+        val levels = SessionEngine.computeSessionLevels(candles, nowMs = todayUtc)
+        assertEquals(118.0, levels.previousDayHigh!!, 0.001)
+        assertEquals(98.2, levels.previousDayLow!!, 0.001)
+    }
+
+    // --- JournalAnalytics tests ---
+
+    @Test
+    fun `journal analytics handles zero trades cleanly`() {
+        val perf = JournalAnalytics.compute(emptyList())
+        assertEquals(0, perf.totalTrades)
+        assertNull(perf.winRate)
+        assertNull(perf.profitFactor)
+        assertEquals(0.0, perf.netPnl, 0.001)
+        assertEquals(0.0, perf.maxDrawdown, 0.001)
+    }
+
+    @Test
+    fun `journal analytics calculates win rate profit factor drawdown and R multiple`() {
+        val trades = listOf(
+            JournalTrade(id = "1", symbol = "BTCUSDT", direction = "LONG", status = "WIN", entryPrice = 100.0, stopLoss = 95.0, takeProfit = 115.0, exitPrice = 115.0, actualPnl = 300.0, rMultiple = 3.0, strategy = "FVG", entryTimeMs = 1L, exitTimeMs = 2L, followedRules = true, followedRisk = true),
+            JournalTrade(id = "2", symbol = "ETHUSDT", direction = "SHORT", status = "LOSS", entryPrice = 200.0, stopLoss = 210.0, takeProfit = 180.0, exitPrice = 210.0, actualPnl = -100.0, rMultiple = -1.0, strategy = "FVG", entryTimeMs = 3L, exitTimeMs = 4L, followedRules = false, followedRisk = true),
+            JournalTrade(id = "3", symbol = "SOLUSDT", direction = "LONG", status = "LOSS", entryPrice = 50.0, stopLoss = 48.0, takeProfit = 56.0, exitPrice = 48.0, actualPnl = -50.0, rMultiple = -1.0, strategy = "Sweep", entryTimeMs = 5L, exitTimeMs = 6L, followedRules = true, followedRisk = false)
+        )
+        val perf = JournalAnalytics.compute(trades)
+        assertEquals(3, perf.closedTrades)
+        assertEquals(33.333, perf.winRate!!, 0.05)
+        assertEquals(2.0, perf.profitFactor!!, 0.001) // 300 / 150
+        assertEquals(150.0, perf.netPnl, 0.001)
+        assertEquals(150.0, perf.maxDrawdown, 0.001) // peak 300 -> 150
+        assertEquals(2, perf.maxConsecutiveLosses)
+
+        val rLong = JournalAnalytics.calculateRMultiple("LONG", 100.0, 95.0, 110.0)
+        assertEquals(2.0, rLong!!, 0.001)
+        val rShort = JournalAnalytics.calculateRMultiple("SHORT", 100.0, 105.0, 90.0)
+        assertEquals(2.0, rShort!!, 0.001)
+    }
+
+    @Test
+    fun `position sizing validates inputs and exports CSV and JSON`() {
+        val cfg = RiskConfig(accountBalance = 10_000.0, riskPercent = 1.0, minRiskReward = 2.0)
+        val ok = JournalAnalytics.calculatePositionSize(
+            config = cfg,
+            direction = MarketBias.BULLISH,
+            entry = 100.0,
+            stopLoss = 95.0,
+            takeProfit = 115.0,
+            contractSize = 1.0,
+            quoteIsUsd = true
+        )
+        assertTrue(ok.valid)
+        assertEquals(100.0, ok.riskAmount, 0.001)
+        assertEquals(20.0, ok.units!!, 0.001)
+        assertEquals(300.0, ok.potentialReward!!, 0.001)
+        assertTrue(ok.warnings.isEmpty())
+
+        val bad = JournalAnalytics.calculatePositionSize(
+            config = cfg,
+            direction = MarketBias.BULLISH,
+            entry = 100.0,
+            stopLoss = 105.0,
+            takeProfit = 115.0,
+            contractSize = null,
+            quoteIsUsd = false
+        )
+        assertFalse(bad.valid)
+        assertTrue(bad.warnings.size >= 3)
+
+        val sample = listOf(
+            JournalTrade(id = "t1", symbol = "BTCUSDT", direction = "LONG", status = "WIN", entryPrice = 60000.0, stopLoss = 59000.0, takeProfit = 63000.0, actualPnl = 300.0, rMultiple = 3.0, strategy = "OB + \"FVG\"")
+        )
+        val csv = JournalAnalytics.exportCsv(sample)
+        assertTrue(csv.contains("BTCUSDT"))
+        assertTrue(csv.contains("\"OB + \"\"FVG\"\"\""))
+
+        val json = JournalAnalytics.exportJson(sample)
+        assertTrue(json.contains("\"symbol\": \"BTCUSDT\""))
+    }
+}

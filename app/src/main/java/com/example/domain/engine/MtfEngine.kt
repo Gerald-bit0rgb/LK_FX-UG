@@ -1,0 +1,280 @@
+package com.example.domain.engine
+
+import com.example.core.FormatUtils
+import com.example.data.model.MarketBias
+import com.example.data.model.MitigationStatus
+import com.example.data.model.MtfAnalysisResult
+import com.example.data.model.MtfConfig
+import com.example.data.model.SetupStatus
+import com.example.data.model.SmcAnalysisResult
+import com.example.data.model.StructureEventType
+import com.example.data.model.StructureTier
+import com.example.data.model.TimeframeRoleSummary
+import com.example.data.model.TradePlan
+import com.example.data.model.ValidationCheck
+
+/**
+ * Multi-Timeframe (MTF) analysis engine combining Direction TF -> Middle TF -> Entry TF.
+ * Transparently surfaces conflicts, missing confirmations, and NO TRADE conditions.
+ */
+object MtfEngine {
+
+    fun isValidHierarchy(config: MtfConfig): Boolean =
+        config.directionTf.rank > config.middleTf.rank && config.middleTf.rank > config.entryTf.rank
+
+    fun analyze(
+        symbol: String,
+        config: MtfConfig,
+        dtf: SmcAnalysisResult,
+        mtf: SmcAnalysisResult,
+        etf: SmcAnalysisResult,
+        nowMs: Long = System.currentTimeMillis()
+    ): MtfAnalysisResult {
+        val primaryBias = dtf.bias
+        val directional = primaryBias == MarketBias.BULLISH || primaryBias == MarketBias.BEARISH
+
+        val roleSummaries = listOf(
+            TimeframeRoleSummary(
+                roleLabel = "Direction (DTF)",
+                timeframe = config.directionTf,
+                bias = dtf.bias,
+                alignedWithDirection = directional,
+                keyPoints = buildList {
+                    add("Structure: ${dtf.bias.label}")
+                    dtf.latestBos?.let { add("Latest BOS: ${it.direction.label} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}") }
+                    dtf.latestChoch?.let { add("Latest CHOCH: ${it.direction.label} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}") }
+                    dtf.premiumDiscount?.let { add("Dealing Range: ${it.zoneLabel} (${it.rangePercent.toInt()}%)") }
+                }
+            ),
+            TimeframeRoleSummary(
+                roleLabel = "Middle (MTF)",
+                timeframe = config.middleTf,
+                bias = mtf.bias,
+                alignedWithDirection = directional && mtf.bias == primaryBias,
+                keyPoints = buildList {
+                    add("Structure: ${mtf.bias.label}" + if (directional && mtf.bias != primaryBias && mtf.bias != MarketBias.RANGING) " (conflicts with DTF)" else "")
+                    add("Unmitigated FVGs: ${mtf.unmitigatedFvgs.size} · Active OBs: ${mtf.activeOrderBlocks.size}")
+                    mtf.sweeps.lastOrNull()?.let { add("Recent Sweep: ${it.direction.label} (${it.levelLabel})") }
+                }
+            ),
+            TimeframeRoleSummary(
+                roleLabel = "Entry (ETF)",
+                timeframe = config.entryTf,
+                bias = etf.bias,
+                alignedWithDirection = directional && etf.bias == primaryBias,
+                keyPoints = buildList {
+                    add("Local Structure: ${etf.bias.label}")
+                    etf.structureEvents.lastOrNull()?.let { add("Last Event: ${it.tier.label} ${it.direction.label} ${it.type.label}") }
+                    add("Recent Displacements: ${etf.displacements.takeLast(3).size}")
+                }
+            )
+        )
+
+        val checks = mutableListOf<ValidationCheck>()
+        // 1. Valid TF hierarchy
+        val hierarchyOk = isValidHierarchy(config)
+        checks += ValidationCheck("Timeframe hierarchy", hierarchyOk, "${config.directionTf.code} > ${config.middleTf.code} > ${config.entryTf.code}", required = true)
+
+        // 2. DTF directional bias
+        checks += ValidationCheck(
+            "Direction TF bias",
+            directional,
+            if (directional) "${config.directionTf.code} is ${primaryBias.label}" else "${config.directionTf.code} is ${primaryBias.label} (no forced bias)",
+            required = true
+        )
+
+        // 3. Premium / Discount alignment
+        val pd = dtf.premiumDiscount ?: mtf.premiumDiscount
+        val pdAligned = when (primaryBias) {
+            MarketBias.BULLISH -> pd != null && pd.rangePercent <= 55.0
+            MarketBias.BEARISH -> pd != null && pd.rangePercent >= 45.0
+            else -> false
+        }
+        checks += ValidationCheck(
+            "Premium / Discount alignment",
+            pdAligned,
+            if (pd != null) "Price in ${pd.zoneLabel} (${pd.rangePercent.toInt()}%)" else "No confirmed external range",
+            required = config.requirePdAlignment
+        )
+
+        // 4. MTF Liquidity sweep
+        val mtfSweepOk = mtf.sweeps.any { it.direction == primaryBias }
+        checks += ValidationCheck(
+            "Middle TF liquidity sweep",
+            mtfSweepOk,
+            if (mtfSweepOk) "Matching ${primaryBias.label} sweep detected on ${config.middleTf.code}" else "No ${primaryBias.label.lowercase()} sweep confirmed on ${config.middleTf.code}",
+            required = config.requireMtfSweep
+        )
+
+        // 5. Entry TF confirmation (CHOCH / MSS / BOS aligned with DTF)
+        val etfConf = etf.structureEvents.lastOrNull {
+            it.direction == primaryBias && (it.type == StructureEventType.CHOCH || it.type == StructureEventType.MSS || it.type == StructureEventType.BOS)
+        }
+        checks += ValidationCheck(
+            "Entry TF confirmation",
+            etfConf != null,
+            if (etfConf != null) "${etfConf.tier.label} ${etfConf.direction.label} ${etfConf.type.label} @ ${FormatUtils.formatPrice(etfConf.levelPrice, symbol)}" else "Awaiting aligned CHOCH/MSS/BOS on ${config.entryTf.code}",
+            required = config.requireEtfConfirmation
+        )
+
+        // Trade Plan calculation from REAL chart levels only
+        val plan = if (directional) buildTradePlan(symbol, primaryBias, config, dtf, mtf, etf) else null
+        val rrOk = plan != null && plan.riskReward >= config.minRiskReward
+        checks += ValidationCheck(
+            "Minimum R:R (${FormatUtils.formatRatio(config.minRiskReward)})",
+            rrOk,
+            if (plan != null) "Calculated ${FormatUtils.formatRatio(plan.riskReward)} from chart levels" else "No valid SL/TP chart structure",
+            required = true
+        )
+
+        // Check invalidation against latest price
+        val invalidated = plan != null && when (primaryBias) {
+            MarketBias.BULLISH -> etf.currentPrice <= plan.invalidationLevel
+            MarketBias.BEARISH -> etf.currentPrice >= plan.invalidationLevel
+            else -> false
+        }
+
+        val requiredFailed = checks.filter { it.required && !it.passed }
+        val status = when {
+            !directional || !hierarchyOk -> SetupStatus.NO_TRADE
+            invalidated -> SetupStatus.INVALIDATED
+            requiredFailed.isEmpty() && plan != null -> SetupStatus.CONFIRMED
+            requiredFailed.size <= 2 -> SetupStatus.DEVELOPING
+            else -> SetupStatus.WAITING
+        }
+
+        val missing = requiredFailed.map { "${it.title}: ${it.detail}" }
+
+        val bullTarget = (dtf.lastConfirmedSwingHigh?.price ?: mtf.lastConfirmedSwingHigh?.price)
+            ?.let { FormatUtils.formatPrice(it, symbol) } ?: "nearest external high"
+        val bearTarget = (dtf.lastConfirmedSwingLow?.price ?: mtf.lastConfirmedSwingLow?.price)
+            ?.let { FormatUtils.formatPrice(it, symbol) } ?: "nearest external low"
+
+        val bullScenario = "Bullish continuation requires holding above protected ${config.entryTf.code} low, reclaiming discount liquidity, and targeting BSL at $bullTarget."
+        val bearScenario = "Bearish scenario activates if price rejects premium supply/OB, breaks internal support with displacement, and targets SSL at $bearTarget."
+
+        return MtfAnalysisResult(
+            symbol = symbol,
+            config = config,
+            directionAnalysis = dtf,
+            middleAnalysis = mtf,
+            entryAnalysis = etf,
+            roleSummaries = roleSummaries,
+            validationChecks = checks,
+            status = status,
+            tradePlan = if (status == SetupStatus.CONFIRMED || status == SetupStatus.DEVELOPING) plan else null,
+            bullishScenario = bullScenario,
+            bearishScenario = bearScenario,
+            missingConditions = missing,
+            generatedAtMs = nowMs
+        )
+    }
+
+    fun calculateRiskReward(direction: MarketBias, entry: Double, stopLoss: Double, takeProfit: Double): Double? {
+        if (entry <= 0 || stopLoss <= 0 || takeProfit <= 0) return null
+        return when (direction) {
+            MarketBias.BULLISH -> {
+                val risk = entry - stopLoss
+                val reward = takeProfit - entry
+                if (risk > 0 && reward > 0) reward / risk else null
+            }
+            MarketBias.BEARISH -> {
+                val risk = stopLoss - entry
+                val reward = entry - takeProfit
+                if (risk > 0 && reward > 0) reward / risk else null
+            }
+            else -> null
+        }
+    }
+
+    private fun buildTradePlan(
+        symbol: String,
+        bias: MarketBias,
+        config: MtfConfig,
+        dtf: SmcAnalysisResult,
+        mtf: SmcAnalysisResult,
+        etf: SmcAnalysisResult
+    ): TradePlan? {
+        val currentPrice = etf.currentPrice
+        if (currentPrice <= 0.0) return null
+
+        val evidence = mutableListOf<String>()
+        if (bias == MarketBias.BULLISH) {
+            val poiFvg = (etf.unmitigatedFvgs + mtf.unmitigatedFvgs)
+                .lastOrNull { it.direction == MarketBias.BULLISH && it.upper <= currentPrice * 1.02 }
+            val poiOb = (etf.activeOrderBlocks + mtf.activeOrderBlocks)
+                .lastOrNull { it.direction == MarketBias.BULLISH && it.upper <= currentPrice * 1.02 }
+
+            val entryLow = poiOb?.lower ?: poiFvg?.lower ?: etf.lastConfirmedSwingLow?.price ?: return null
+            val entryHigh = poiOb?.upper ?: poiFvg?.upper ?: currentPrice
+            val entryMid = (entryLow + entryHigh) / 2.0
+
+            val swingStop = etf.lastConfirmedSwingLow?.price ?: mtf.lastConfirmedSwingLow?.price ?: entryLow
+            val stopLoss = minOf(swingStop, entryLow) * 0.9985
+            val takeProfit = dtf.lastConfirmedSwingHigh?.price
+                ?: mtf.lastConfirmedSwingHigh?.price
+                ?: return null
+
+            val rr = calculateRiskReward(MarketBias.BULLISH, entryMid, stopLoss, takeProfit) ?: return null
+            if (poiOb != null) evidence += "Bullish OB (${poiOb.timeframe}) ${FormatUtils.formatPrice(poiOb.lower, symbol)}–${FormatUtils.formatPrice(poiOb.upper, symbol)}"
+            if (poiFvg != null) evidence += "Unmitigated Bullish FVG (${poiFvg.timeframe}) midpoint ${FormatUtils.formatPrice(poiFvg.midpoint, symbol)}"
+            etf.structureEvents.lastOrNull { it.direction == MarketBias.BULLISH && it.tier == StructureTier.EXTERNAL }?.let {
+                evidence += "${it.type.label} on ${it.timeframe} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}"
+            }
+            if (evidence.isEmpty()) evidence += "Derived from ${config.directionTf.code} / ${config.entryTf.code} confirmed swings"
+
+            return TradePlan(
+                symbol = symbol,
+                direction = MarketBias.BULLISH,
+                entryZoneLow = entryLow,
+                entryZoneHigh = entryHigh,
+                entryMid = entryMid,
+                stopLoss = stopLoss,
+                takeProfit = takeProfit,
+                riskReward = rr,
+                invalidationLevel = stopLoss,
+                timeframe = config.entryTf.code,
+                evidence = evidence,
+                invalidationReason = "Candle close below protected swing low (${FormatUtils.formatPrice(stopLoss, symbol)}) invalidates bullish thesis."
+            )
+        } else {
+            val poiFvg = (etf.unmitigatedFvgs + mtf.unmitigatedFvgs)
+                .lastOrNull { it.direction == MarketBias.BEARISH && it.lower >= currentPrice * 0.98 }
+            val poiOb = (etf.activeOrderBlocks + mtf.activeOrderBlocks)
+                .lastOrNull { it.direction == MarketBias.BEARISH && it.lower >= currentPrice * 0.98 }
+
+            val entryHigh = poiOb?.upper ?: poiFvg?.upper ?: etf.lastConfirmedSwingHigh?.price ?: return null
+            val entryLow = poiOb?.lower ?: poiFvg?.lower ?: currentPrice
+            val entryMid = (entryLow + entryHigh) / 2.0
+
+            val swingStop = etf.lastConfirmedSwingHigh?.price ?: mtf.lastConfirmedSwingHigh?.price ?: entryHigh
+            val stopLoss = maxOf(swingStop, entryHigh) * 1.0015
+            val takeProfit = dtf.lastConfirmedSwingLow?.price
+                ?: mtf.lastConfirmedSwingLow?.price
+                ?: return null
+
+            val rr = calculateRiskReward(MarketBias.BEARISH, entryMid, stopLoss, takeProfit) ?: return null
+            if (poiOb != null) evidence += "Bearish OB (${poiOb.timeframe}) ${FormatUtils.formatPrice(poiOb.lower, symbol)}–${FormatUtils.formatPrice(poiOb.upper, symbol)}"
+            if (poiFvg != null) evidence += "Unmitigated Bearish FVG (${poiFvg.timeframe}) midpoint ${FormatUtils.formatPrice(poiFvg.midpoint, symbol)}"
+            etf.structureEvents.lastOrNull { it.direction == MarketBias.BEARISH && it.tier == StructureTier.EXTERNAL }?.let {
+                evidence += "${it.type.label} on ${it.timeframe} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}"
+            }
+            if (evidence.isEmpty()) evidence += "Derived from ${config.directionTf.code} / ${config.entryTf.code} confirmed swings"
+
+            return TradePlan(
+                symbol = symbol,
+                direction = MarketBias.BEARISH,
+                entryZoneLow = entryLow,
+                entryZoneHigh = entryHigh,
+                entryMid = entryMid,
+                stopLoss = stopLoss,
+                takeProfit = takeProfit,
+                riskReward = rr,
+                invalidationLevel = stopLoss,
+                timeframe = config.entryTf.code,
+                evidence = evidence,
+                invalidationReason = "Candle close above protected swing high (${FormatUtils.formatPrice(stopLoss, symbol)}) invalidates bearish thesis."
+            )
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "LK_FX",
+  "description": "AI-powered SMC and ICT multi-timeframe trading analysis terminal with live market data, interactive charts, signals, alerts, and trading journal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

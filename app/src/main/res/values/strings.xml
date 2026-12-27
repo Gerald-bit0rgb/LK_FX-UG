@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">LK_FX</string>
+    <string name="tagline">Institutional SMC &amp; ICT Analysis Terminal</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="disclaimer_trading">Decision-support analysis only. No profit guarantees or automated broker execution.</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_charts">Charts</string>
+    <string name="nav_analysis">Analysis</string>
+    <string name="nav_signals">Signals</string>
+    <string name="nav_more">More</string>
+    <string name="retry">Retry</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="delete">Delete</string>
+</resources>

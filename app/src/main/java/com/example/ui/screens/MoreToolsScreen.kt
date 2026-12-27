@@ -1,0 +1,171 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.local.AppPreferences
+import com.example.data.model.AiProviderConfig
+import com.example.data.model.AiProviderSlot
+import com.example.data.model.AppNotification
+import com.example.data.model.BreakMethod
+import com.example.data.model.JournalTrade
+import com.example.data.model.PriceAlert
+import com.example.domain.engine.PerformanceSummary
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.CyanInfo
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
+import com.example.ui.theme.VioletAi
+import com.example.ui.viewmodel.DataUiState
+import com.example.ui.viewmodel.MarketUiState
+
+enum class MoreTool(val title: String, val subtitle: String, val icon: ImageVector, val tint: Color) {
+    JOURNAL("Trading Journal & Analytics", "Log trades, equity curve, strategies & risk calc", Icons.Outlined.Book, EmeraldPrimary),
+    SESSIONS("Trading Sessions & Levels", "DST-accurate Sydney, Tokyo, London & NY in EAT", Icons.Outlined.Schedule, GoldAccent),
+    CALENDAR("Economic Calendar & News", "Macro status & verified ECB RSS headlines", Icons.Outlined.CalendarMonth, CyanInfo),
+    ALERTS("Price Alerts & Notifications", "Active crossing alerts & notification centre", Icons.Outlined.NotificationsActive, GoldAccent),
+    AI_PROVIDERS("AI Providers", "Gemini AI Logic & Tauric AI slots 1–3", Icons.Outlined.AutoAwesome, VioletAi),
+    SETTINGS("Settings & Account", "Timezone, SMC engine rules, profile & sign out", Icons.Outlined.Settings, TextSecondary)
+}
+
+@Composable
+fun MoreToolsHubScreen(
+    selectedTool: MoreTool?,
+    onSelectTool: (MoreTool?) -> Unit,
+    marketState: MarketUiState,
+    prefs: AppPreferences,
+    aiConfigs: List<AiProviderConfig>,
+    tradesState: DataUiState<List<JournalTrade>>,
+    alertsState: DataUiState<List<PriceAlert>>,
+    notificationsState: DataUiState<List<AppNotification>>,
+    performance: PerformanceSummary,
+    userEmail: String?,
+    userDisplayName: String?,
+    onAddTrade: (JournalTrade) -> Unit,
+    onUpdateTrade: (String, Map<String, Any?>) -> Unit,
+    onDeleteTrade: (String) -> Unit,
+    onAddAlert: (PriceAlert) -> Unit,
+    onToggleAlert: (PriceAlert) -> Unit,
+    onDeleteAlert: (String) -> Unit,
+    onMarkNotifRead: (String) -> Unit,
+    onDeleteNotif: (String) -> Unit,
+    onRefreshNews: () -> Unit,
+    onSaveTauric: (AiProviderSlot, String, String, String, Boolean) -> Unit,
+    onTimezoneChange: (String) -> Unit,
+    onSmcConfigChange: (Int, Int, BreakMethod) -> Unit,
+    onNotificationsToggle: (Boolean) -> Unit,
+    onSignOut: () -> Unit
+) {
+    if (selectedTool != null) {
+        BackHandler { onSelectTool(null) }
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { onSelectTool(null) }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Text(selectedTool.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+            }
+            when (selectedTool) {
+                MoreTool.JOURNAL -> JournalPerformanceScreen(
+                    tradesState = tradesState,
+                    performance = performance,
+                    defaultBalance = prefs.accountBalance,
+                    defaultRiskPct = prefs.riskPercent,
+                    defaultMinRr = prefs.minRiskReward,
+                    onAddTrade = onAddTrade,
+                    onUpdateTrade = onUpdateTrade,
+                    onDeleteTrade = onDeleteTrade
+                )
+                MoreTool.SESSIONS -> SessionsScreen(marketState, prefs.timezoneId)
+                MoreTool.CALENDAR -> CalendarAndNewsScreen(marketState, onRefreshNews)
+                MoreTool.ALERTS -> AlertsAndNotificationsScreen(
+                    defaultSymbol = marketState.selectedSymbol,
+                    alertsState = alertsState,
+                    notificationsState = notificationsState,
+                    tzId = prefs.timezoneId,
+                    onAddAlert = onAddAlert,
+                    onToggleAlert = onToggleAlert,
+                    onDeleteAlert = onDeleteAlert,
+                    onMarkNotifRead = onMarkNotifRead,
+                    onDeleteNotif = onDeleteNotif
+                )
+                MoreTool.AI_PROVIDERS -> AiProvidersScreen(aiConfigs, marketState.sessionApiKeys, onSaveTauric)
+                MoreTool.SETTINGS -> SettingsProfileScreen(
+                    userEmail = userEmail,
+                    userDisplayName = userDisplayName,
+                    prefs = prefs,
+                    onTimezoneChange = onTimezoneChange,
+                    onSmcConfigChange = onSmcConfigChange,
+                    onNotificationsToggle = onNotificationsToggle,
+                    onSignOut = onSignOut
+                )
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            SectionHeader("Tools & Terminal Settings", "Journal, analytics, macro, alerts & AI config")
+        }
+        items(MoreTool.entries) { tool ->
+            TerminalCard(onClick = { onSelectTool(tool) }) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(tool.icon, contentDescription = null, tint = tool.tint, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(tool.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                            Text(tool.subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
+                    Icon(Icons.Outlined.ChevronRight, contentDescription = "Open ${tool.title}", tint = TextTertiary)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,276 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.core.FormatUtils
+import com.example.core.TimeUtils
+import com.example.data.local.AppPreferences
+import com.example.data.model.AiConnectionStatus
+import com.example.data.model.AiProviderConfig
+import com.example.data.model.AiProviderSlot
+import com.example.data.model.BreakMethod
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberWarn
+import com.example.ui.theme.BearishRed
+import com.example.ui.theme.BullishGreen
+import com.example.ui.theme.BullishGreenMuted
+import com.example.ui.theme.CyanContainer
+import com.example.ui.theme.CyanInfo
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.ObsidianSurfaceVariant
+import com.example.ui.theme.TextOnEmerald
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
+
+@Composable
+fun AiProvidersScreen(
+    configs: List<AiProviderConfig>,
+    sessionKeys: Map<AiProviderSlot, String>,
+    onSaveTauric: (slot: AiProviderSlot, url: String, model: String, sessionKey: String, enabled: Boolean) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            SectionHeader(
+                "AI Provider Orchestration",
+                "Gemini runs via Firebase AI Logic (no API key needed). Tauric keys remain strictly in memory for the current session."
+            )
+        }
+        items(configs, key = { it.slot.id }) { cfg ->
+            if (cfg.slot == AiProviderSlot.GEMINI) {
+                TerminalCard(borderColor = EmeraldPrimary.copy(alpha = 0.45f)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = EmeraldPrimary)
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(cfg.slot.displayName, style = MaterialTheme.typography.titleMedium)
+                                Text("gemini-4-hydrogen (fallback: gemini-3.5-flash-lite)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
+                        }
+                        StatusPill("READY", BullishGreen, BullishGreenMuted, showDot = true)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Authenticated automatically via Firebase App Check. Zero client-side API keys required.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            } else {
+                TauricConfigCard(cfg, sessionKeys[cfg.slot].orEmpty(), onSaveTauric)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TauricConfigCard(
+    cfg: AiProviderConfig,
+    existingKey: String,
+    onSave: (AiProviderSlot, String, String, String, Boolean) -> Unit
+) {
+    var baseUrl by remember(cfg.baseUrl) { mutableStateOf(cfg.baseUrl) }
+    var modelId by remember(cfg.modelId) { mutableStateOf(cfg.modelId) }
+    var apiKey by remember { mutableStateOf("") }
+    var enabled by remember(cfg.enabled) { mutableStateOf(cfg.enabled) }
+
+    val statusColor = when (cfg.lastStatus) {
+        AiConnectionStatus.CONFIGURED -> CyanInfo
+        AiConnectionStatus.CONNECTED -> BullishGreen
+        AiConnectionStatus.ERROR -> BearishRed
+        else -> TextSecondary
+    }
+    val statusBg = when (cfg.lastStatus) {
+        AiConnectionStatus.CONFIGURED -> CyanContainer
+        AiConnectionStatus.CONNECTED -> BullishGreenMuted
+        else -> ObsidianSurfaceVariant
+    }
+
+    TerminalCard {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text(cfg.slot.displayName, style = MaterialTheme.typography.titleMedium)
+                Text("Key: ${FormatUtils.maskApiKey(existingKey)}", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+            }
+            StatusPill(cfg.lastStatus.label.uppercase(), statusColor, statusBg)
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("HTTPS Base URL (OpenAI-compatible)") }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Model Identifier") }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            label = { Text("Session API Key (not persisted to disk)") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = enabled, onCheckedChange = { enabled = it })
+                Spacer(Modifier.width(8.dp))
+                Text("Include in Compare All", style = MaterialTheme.typography.bodySmall)
+            }
+            Button(
+                onClick = {
+                    val keyToKeep = if (apiKey.isNotBlank()) apiKey else existingKey
+                    onSave(cfg.slot, baseUrl, modelId, keyToKeep, enabled)
+                    apiKey = ""
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald),
+                modifier = Modifier.height(48.dp)
+            ) { Text("Save") }
+        }
+    }
+}
+
+@Composable
+fun SettingsProfileScreen(
+    userEmail: String?,
+    userDisplayName: String?,
+    prefs: AppPreferences,
+    onTimezoneChange: (String) -> Unit,
+    onSmcConfigChange: (extBars: Int, intBars: Int, method: BreakMethod) -> Unit,
+    onNotificationsToggle: (Boolean) -> Unit,
+    onSignOut: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            TerminalCard {
+                Text("Account Profile", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(userDisplayName?.ifBlank { "LK_FX Trader" } ?: "LK_FX Trader", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                Text(userEmail ?: "Authenticated via Google Sign-In", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sign_out_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = BearishRed)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sign Out", color = BearishRed)
+                }
+            }
+        }
+
+        item {
+            TerminalCard {
+                Text("Display Timezone", style = MaterialTheme.typography.titleMedium)
+                Text("Default: EAT (UTC+3). Internal data stays UTC.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Spacer(Modifier.height(8.dp))
+                TimeUtils.availableTimezones().forEach { (id, label) ->
+                    FilterChip(
+                        selected = prefs.timezoneId == id,
+                        onClick = { onTimezoneChange(id) },
+                        label = { Text(label) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+        }
+
+        item {
+            TerminalCard {
+                Text("SMC/ICT Engine Rules", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text("Break Confirmation Method", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = prefs.smcConfig.breakMethod == BreakMethod.CANDLE_CLOSE,
+                        onClick = { onSmcConfigChange(prefs.smcConfig.externalLeftBars, prefs.smcConfig.internalLeftBars, BreakMethod.CANDLE_CLOSE) },
+                        label = { Text("Candle Close") },
+                        modifier = Modifier.height(48.dp)
+                    )
+                    FilterChip(
+                        selected = prefs.smcConfig.breakMethod == BreakMethod.WICK,
+                        onClick = { onSmcConfigChange(prefs.smcConfig.externalLeftBars, prefs.smcConfig.internalLeftBars, BreakMethod.WICK) },
+                        label = { Text("Wick Break") },
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("External Swing Confirmation Bars: ${prefs.smcConfig.externalLeftBars}", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 3, 4, 5).forEach { bars ->
+                        FilterChip(
+                            selected = prefs.smcConfig.externalLeftBars == bars,
+                            onClick = { onSmcConfigChange(bars, prefs.smcConfig.internalLeftBars, prefs.smcConfig.breakMethod) },
+                            label = { Text("${bars}b") },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            TerminalCard {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("In-App Notifications", style = MaterialTheme.typography.titleMedium)
+                        Text("Alert triggers & analysis archives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                    Switch(checked = prefs.notificationsEnabled, onCheckedChange = onNotificationsToggle)
+                }
+            }
+        }
+
+        item {
+            TerminalCard(borderColor = AmberWarn.copy(alpha = 0.4f)) {
+                StatusPill("TRANSPARENCY", AmberWarn, AmberContainer)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "LK_FX is a decision-support analysis terminal. No broker execution, no profit guarantees, and no fabricated live feeds. Live crypto uses Binance Public API/WS; daily FX uses Frankfurter ECB reference rates.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+        }
+    }
+}

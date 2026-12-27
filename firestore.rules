@@ -1,0 +1,208 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isValidOptionalNumber(data, field) {
+      return !(field in data) || data[field] is number;
+    }
+
+    function isValidOptionalInt(data, field) {
+      return !(field in data) || data[field] is int;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidTrade(data, uid) {
+      return data.userId == uid &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+        data.direction in ['LONG', 'SHORT'] &&
+        data.status in ['OPEN', 'WIN', 'LOSS', 'BREAKEVEN'] &&
+        data.entryPrice is number && data.entryPrice >= 0 &&
+        data.stopLoss is number && data.stopLoss >= 0 &&
+        data.takeProfit is number && data.takeProfit >= 0 &&
+        isValidOptionalNumber(data, 'exitPrice') &&
+        data.positionSize is number && data.positionSize >= 0 &&
+        data.riskPercent is number && data.riskPercent >= 0 && data.riskPercent <= 100 &&
+        data.plannedRr is number && data.plannedRr >= 0 &&
+        isValidOptionalNumber(data, 'actualPnl') &&
+        isValidOptionalNumber(data, 'rMultiple') &&
+        data.sessionName is string && data.sessionName.size() <= 40 &&
+        data.timeframe is string && data.timeframe.size() <= 10 &&
+        data.strategy is string && data.strategy.size() <= 80 &&
+        data.setupNotes is string && data.setupNotes.size() <= 1000 &&
+        data.entryReason is string && data.entryReason.size() <= 1000 &&
+        data.exitReason is string && data.exitReason.size() <= 1000 &&
+        data.lessonsLearned is string && data.lessonsLearned.size() <= 1000 &&
+        data.emotionNotes is string && data.emotionNotes.size() <= 500 &&
+        data.followedRules is bool &&
+        data.followedRisk is bool &&
+        isValidOptionalString(data, 'screenshotUri', 1000) &&
+        isValidOptionalString(data, 'signalId', 128) &&
+        data.entryTimeMs is int && data.entryTimeMs >= 0 &&
+        isValidOptionalInt(data, 'exitTimeMs') &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAlert(data, uid) {
+      return data.userId == uid &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+        data.condition in ['CROSS_ABOVE', 'CROSS_BELOW', 'PCT_MOVE', 'SESSION_HIGH', 'SESSION_LOW', 'PDH', 'PDL'] &&
+        data.targetValue is number && data.targetValue >= 0 &&
+        data.timeframe is string && data.timeframe.size() <= 10 &&
+        data.status in ['ACTIVE', 'TRIGGERED', 'PAUSED', 'EXPIRED'] &&
+        data.note is string && data.note.size() <= 300 &&
+        isValidOptionalInt(data, 'lastTriggeredAtMs') &&
+        isValidOptionalNumber(data, 'triggerPrice') &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDrawing(data, uid) {
+      return data.userId == uid &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+        data.timeframe is string && data.timeframe.size() <= 10 &&
+        data.drawingType in ['HORIZONTAL_LINE', 'TRENDLINE', 'RECTANGLE', 'FIBONACCI'] &&
+        data.price1 is number && data.price1 >= 0 &&
+        data.time1Ms is int && data.time1Ms >= 0 &&
+        isValidOptionalNumber(data, 'price2') &&
+        isValidOptionalInt(data, 'time2Ms') &&
+        data.colorHex is int &&
+        data.label is string && data.label.size() <= 120 &&
+        data.reversed is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAnalysis(data, uid) {
+      return data.userId == uid &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+        data.directionTf is string && data.directionTf.size() <= 10 &&
+        data.middleTf is string && data.middleTf.size() <= 10 &&
+        data.entryTf is string && data.entryTf.size() <= 10 &&
+        data.bias is string && data.bias.size() <= 24 &&
+        data.setupStatus is string && data.setupStatus.size() <= 24 &&
+        data.provider is string && data.provider.size() <= 40 &&
+        isValidOptionalNumber(data, 'entryPrice') &&
+        isValidOptionalNumber(data, 'stopLoss') &&
+        isValidOptionalNumber(data, 'takeProfit') &&
+        isValidOptionalNumber(data, 'riskReward') &&
+        data.summary is string && data.summary.size() <= 4000 &&
+        data.invalidation is string && data.invalidation.size() <= 1000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNotification(data, uid) {
+      return data.userId == uid &&
+        data.category in ['ALERT', 'SIGNAL', 'AI', 'NEWS', 'SYSTEM'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() <= 800 &&
+        data.symbol is string && data.symbol.size() <= 24 &&
+        data.unread is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId}/trades/{tradeId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(tradeId);
+      allow create: if isOwner(userId) && isValidId(tradeId) &&
+        incoming().keys().hasAll(['userId', 'symbol', 'direction', 'status', 'entryPrice', 'stopLoss', 'takeProfit', 'positionSize', 'riskPercent', 'plannedRr', 'sessionName', 'timeframe', 'strategy', 'setupNotes', 'entryReason', 'exitReason', 'lessonsLearned', 'emotionNotes', 'followedRules', 'followedRisk', 'entryTimeMs', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'symbol', 'direction', 'status', 'entryPrice', 'stopLoss', 'takeProfit', 'exitPrice', 'positionSize', 'riskPercent', 'plannedRr', 'actualPnl', 'rMultiple', 'sessionName', 'timeframe', 'strategy', 'setupNotes', 'entryReason', 'exitReason', 'lessonsLearned', 'emotionNotes', 'followedRules', 'followedRisk', 'screenshotUri', 'signalId', 'entryTimeMs', 'exitTimeMs', 'createdAt', 'updatedAt']) &&
+        isValidTrade(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(tradeId) &&
+        isValidTrade(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['symbol', 'direction', 'status', 'entryPrice', 'stopLoss', 'takeProfit', 'exitPrice', 'positionSize', 'riskPercent', 'plannedRr', 'actualPnl', 'rMultiple', 'sessionName', 'timeframe', 'strategy', 'setupNotes', 'entryReason', 'exitReason', 'lessonsLearned', 'emotionNotes', 'followedRules', 'followedRisk', 'screenshotUri', 'exitTimeMs', 'updatedAt']);
+    }
+
+    match /users/{userId}/alerts/{alertId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(alertId);
+      allow create: if isOwner(userId) && isValidId(alertId) &&
+        incoming().keys().hasAll(['userId', 'symbol', 'condition', 'targetValue', 'timeframe', 'status', 'note', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'symbol', 'condition', 'targetValue', 'timeframe', 'status', 'note', 'lastTriggeredAtMs', 'triggerPrice', 'createdAt', 'updatedAt']) &&
+        isValidAlert(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(alertId) &&
+        isValidAlert(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['condition', 'targetValue', 'timeframe', 'status', 'note', 'lastTriggeredAtMs', 'triggerPrice', 'updatedAt']);
+    }
+
+    match /users/{userId}/drawings/{drawingId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(drawingId);
+      allow create: if isOwner(userId) && isValidId(drawingId) &&
+        incoming().keys().hasAll(['userId', 'symbol', 'timeframe', 'drawingType', 'price1', 'time1Ms', 'colorHex', 'label', 'reversed', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'symbol', 'timeframe', 'drawingType', 'price1', 'time1Ms', 'price2', 'time2Ms', 'colorHex', 'label', 'reversed', 'createdAt', 'updatedAt']) &&
+        isValidDrawing(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(drawingId) &&
+        isValidDrawing(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['price1', 'time1Ms', 'price2', 'time2Ms', 'colorHex', 'label', 'reversed', 'updatedAt']);
+    }
+
+    match /users/{userId}/analyses/{analysisId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(analysisId);
+      allow create: if isOwner(userId) && isValidId(analysisId) &&
+        incoming().keys().hasAll(['userId', 'symbol', 'directionTf', 'middleTf', 'entryTf', 'bias', 'setupStatus', 'provider', 'summary', 'invalidation', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'symbol', 'directionTf', 'middleTf', 'entryTf', 'bias', 'setupStatus', 'provider', 'entryPrice', 'stopLoss', 'takeProfit', 'riskReward', 'summary', 'invalidation', 'createdAt', 'updatedAt']) &&
+        isValidAnalysis(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(analysisId) &&
+        isValidAnalysis(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['setupStatus', 'summary', 'invalidation', 'updatedAt']);
+    }
+
+    match /users/{userId}/notifications/{notificationId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(notificationId);
+      allow create: if isOwner(userId) && isValidId(notificationId) &&
+        incoming().keys().hasAll(['userId', 'category', 'title', 'message', 'symbol', 'unread', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'category', 'title', 'message', 'symbol', 'unread', 'createdAt', 'updatedAt']) &&
+        isValidNotification(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(notificationId) &&
+        isValidNotification(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['unread', 'updatedAt']);
+    }
+  }
+}

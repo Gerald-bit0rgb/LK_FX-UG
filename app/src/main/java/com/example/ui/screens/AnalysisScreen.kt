@@ -1,0 +1,558 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CompareArrows
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.core.FormatUtils
+import com.example.core.TimeUtils
+import com.example.data.model.AiAnalysisReport
+import com.example.data.model.MtfConfig
+import com.example.data.model.SavedAnalysis
+import com.example.data.model.Timeframe
+import com.example.ui.components.BiasBadge
+import com.example.ui.components.ErrorStateView
+import com.example.ui.components.LoadingStateView
+import com.example.ui.components.MetricCell
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.SetupStatusBadge
+import com.example.ui.components.StatusPill
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberWarn
+import com.example.ui.theme.BearishRed
+import com.example.ui.theme.BullishGreen
+import com.example.ui.theme.CyanContainer
+import com.example.ui.theme.CyanInfo
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.MonoPriceSmall
+import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ObsidianSurfaceVariant
+import com.example.ui.theme.TextOnEmerald
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
+import com.example.ui.theme.VioletAi
+import com.example.ui.theme.VioletContainer
+import com.example.ui.viewmodel.MarketUiState
+
+@Composable
+fun AnalysisScreen(
+    state: MarketUiState,
+    tzId: String,
+    onUpdateMtfConfig: (MtfConfig) -> Unit,
+    onRunMtf: () -> Unit,
+    onRunAi: (compareAll: Boolean) -> Unit,
+    onSendChat: (String) -> Unit,
+    onArchiveAnalysis: (SavedAnalysis) -> Unit
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("MTF Engine", "AI Reports", "Chart Q&A")
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TabRow(selectedTabIndex = selectedTab, containerColor = ObsidianSurface) {
+            tabs.forEachIndexed { idx, title ->
+                Tab(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    text = { Text(title, style = MaterialTheme.typography.labelLarge) },
+                    modifier = Modifier.height(48.dp)
+                )
+            }
+        }
+
+        when (selectedTab) {
+            0 -> MtfTab(state, tzId, onUpdateMtfConfig, onRunMtf, onArchiveAnalysis)
+            1 -> AiReportsTab(state, onRunAi, onArchiveAnalysis)
+            2 -> ChartChatTab(state, onSendChat)
+        }
+    }
+}
+
+@Composable
+private fun MtfTab(
+    state: MarketUiState,
+    tzId: String,
+    onUpdateMtfConfig: (MtfConfig) -> Unit,
+    onRunMtf: () -> Unit,
+    onArchive: (SavedAnalysis) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            TerminalCard {
+                Text("Multi-Timeframe Hierarchy (${state.selectedSymbol})", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TfDropdown("DTF", state.mtfConfig.directionTf, Modifier.weight(1f)) {
+                        onUpdateMtfConfig(state.mtfConfig.copy(directionTf = it))
+                    }
+                    TfDropdown("MTF", state.mtfConfig.middleTf, Modifier.weight(1f)) {
+                        onUpdateMtfConfig(state.mtfConfig.copy(middleTf = it))
+                    }
+                    TfDropdown("ETF", state.mtfConfig.entryTf, Modifier.weight(1f)) {
+                        onUpdateMtfConfig(state.mtfConfig.copy(entryTf = it))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onRunMtf,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("run_mtf_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald)
+                ) {
+                    Text("Run Deterministic Analysis")
+                }
+            }
+        }
+
+        when {
+            state.mtfLoading -> item { LoadingStateView("Synchronizing 3 timeframes...") }
+            state.mtfError != null -> item { ErrorStateView(state.mtfError, onRetry = onRunMtf) }
+            state.mtfResult != null -> {
+                val mtf = state.mtfResult
+                item {
+                    TerminalCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Setup Verdict", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Analyzed ${TimeUtils.formatTimeOnly(mtf.generatedAtMs, tzId)} ${TimeUtils.tzShortLabel(tzId)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextTertiary
+                                )
+                            }
+                            SetupStatusBadge(mtf.status)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        mtf.tradePlan?.let { plan ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricCell("Entry Zone", "${FormatUtils.formatPrice(plan.entryZoneLow, state.selectedSymbol)}–${FormatUtils.formatPrice(plan.entryZoneHigh, state.selectedSymbol)}", Modifier.weight(1.4f))
+                                MetricCell("R:R", FormatUtils.formatRatio(plan.riskReward), EmeraldPrimary, Modifier.weight(0.6f))
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricCell("Stop Loss", FormatUtils.formatPrice(plan.stopLoss, state.selectedSymbol), BearishRed, Modifier.weight(1f))
+                                MetricCell("Take Profit", FormatUtils.formatPrice(plan.takeProfit, state.selectedSymbol), BullishGreen, Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(plan.invalidationReason, style = MaterialTheme.typography.bodySmall, color = AmberWarn)
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    onArchive(
+                                        SavedAnalysis(
+                                            symbol = state.selectedSymbol,
+                                            directionTf = mtf.config.directionTf.code,
+                                            middleTf = mtf.config.middleTf.code,
+                                            entryTf = mtf.config.entryTf.code,
+                                            bias = mtf.directionAnalysis.bias.name,
+                                            setupStatus = mtf.status.name,
+                                            provider = "SMC_ENGINE",
+                                            entryPrice = plan.entryMid,
+                                            stopLoss = plan.stopLoss,
+                                            takeProfit = plan.takeProfit,
+                                            riskReward = plan.riskReward,
+                                            summary = mtf.directionAnalysis.summaryExplanation,
+                                            invalidation = plan.invalidationReason
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save Snapshot to Cloud")
+                            }
+                        } ?: Text(
+                            "No chart-grounded trade plan meets required rules (${mtf.status.label}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+
+                // Alignment cards per timeframe
+                items(mtf.roleSummaries) { role ->
+                    TerminalCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${role.roleLabel} · ${role.timeframe.code}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                            BiasBadge(role.bias)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        role.keyPoints.forEach {
+                            Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
+                }
+
+                // Setup validation checklist
+                item {
+                    TerminalCard {
+                        Text("Validation Rules Checklist", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(8.dp))
+                        mtf.validationChecks.forEach { chk ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = if (chk.passed) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                                    contentDescription = if (chk.passed) "Passed" else "Failed",
+                                    tint = if (chk.passed) BullishGreen else if (chk.required) BearishRed else AmberWarn,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(chk.title + if (!chk.required) " (optional)" else "", style = MaterialTheme.typography.titleSmall)
+                                    Text(chk.detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Both scenarios
+                item {
+                    TerminalCard {
+                        Text("Dual Scenarios", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Bullish Scenario", style = MaterialTheme.typography.labelLarge, color = BullishGreen)
+                        Text(mtf.bullishScenario, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Bearish Scenario", style = MaterialTheme.typography.labelLarge, color = BearishRed)
+                        Text(mtf.bearishScenario, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+
+                // Event Explanations
+                item {
+                    SectionHeader("Deterministic Structure Events", "Source-of-truth events from closed candles")
+                }
+                items(mtf.entryAnalysis.structureEvents.takeLast(6).reversed()) { ev ->
+                    TerminalCard {
+                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text("${ev.tier.label} ${ev.direction.label} ${ev.type.label}", style = MaterialTheme.typography.titleSmall, color = if (ev.direction.name == "BULLISH") BullishGreen else BearishRed)
+                            Text(ev.timeframe, style = MonoPriceSmall, color = TextTertiary)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(ev.explanation, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun AiReportsTab(
+    state: MarketUiState,
+    onRunAi: (compareAll: Boolean) -> Unit,
+    onArchive: (SavedAnalysis) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            TerminalCard {
+                Text("Multi-AI Analysis Engine", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Google Gemini (Firebase AI Logic) interprets verified SMC/ICT evidence without inventing prices. Configure optional Tauric slots under More → AI Providers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onRunAi(false) },
+                        enabled = !state.aiRunning,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("run_gemini_analysis"),
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald)
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Analyze (Gemini)")
+                    }
+                    OutlinedButton(
+                        onClick = { onRunAi(true) },
+                        enabled = !state.aiRunning,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("compare_all_ai")
+                    ) {
+                        Icon(Icons.Outlined.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Compare All")
+                    }
+                }
+            }
+        }
+
+        if (state.aiRunning) {
+            item { LoadingStateView("Running structured AI interpretation...") }
+        }
+        if (state.aiError != null) {
+            item { ErrorStateView(state.aiError, onRetry = { onRunAi(false) }) }
+        }
+        items(state.aiResults) { run ->
+            if (!run.success || run.report == null) {
+                TerminalCard(borderColor = BearishRed.copy(alpha = 0.4f)) {
+                    Text("${run.slot.displayName} — Error", style = MaterialTheme.typography.titleSmall, color = BearishRed)
+                    Text(run.error ?: "Provider failed.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            } else {
+                AiReportCard(run.report) {
+                    val mtf = state.mtfResult
+                    onArchive(
+                        SavedAnalysis(
+                            symbol = state.selectedSymbol,
+                            directionTf = mtf?.config?.directionTf?.code ?: "H4",
+                            middleTf = mtf?.config?.middleTf?.code ?: "H1",
+                            entryTf = mtf?.config?.entryTf?.code ?: "M15",
+                            bias = run.report.marketDirection,
+                            setupStatus = run.report.tradeDirection,
+                            provider = run.report.providerName,
+                            summary = run.report.explanation,
+                            invalidation = run.report.invalidatingConditions.joinToString("; ")
+                        )
+                    )
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun AiReportCard(report: AiAnalysisReport, onSave: () -> Unit) {
+    TerminalCard(borderColor = if (report.disagreesWithEngine) AmberWarn.copy(alpha = 0.6f) else VioletAi.copy(alpha = 0.4f)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text(report.providerName, style = MaterialTheme.typography.titleMedium)
+                Text("${report.modelName} · ${report.executionTimeMs}ms", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+            }
+            StatusPill(report.marketDirection, VioletAi, VioletContainer)
+        }
+        if (report.disagreesWithEngine) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AmberContainer, RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = AmberWarn, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(report.engineComparisonNote, style = MaterialTheme.typography.labelSmall, color = AmberWarn)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(report.explanation, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCell("Stance", report.tradeDirection, Modifier.weight(1f))
+            MetricCell("Entry", report.entryRegion, Modifier.weight(1f))
+            MetricCell("R:R", report.riskReward, CyanInfo, Modifier.weight(0.7f))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Confidence: ${report.confidenceAssessment}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        if (report.supportingEvidence.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("Supporting Evidence", style = MaterialTheme.typography.labelLarge, color = BullishGreen)
+            report.supportingEvidence.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+        }
+        if (report.missingConfirmations.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("Missing Confirmations", style = MaterialTheme.typography.labelLarge, color = AmberWarn)
+            report.missingConfirmations.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+        }
+        if (report.invalidatingConditions.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("Invalidation", style = MaterialTheme.typography.labelLarge, color = BearishRed)
+            report.invalidatingConditions.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = onSave, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Archive AI Report")
+        }
+    }
+}
+
+@Composable
+private fun ChartChatTab(
+    state: MarketUiState,
+    onSendChat: (String) -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+        Text(
+            "Grounded in ${state.selectedSymbol} (${state.selectedTimeframe.code}) live engine evidence.",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextTertiary,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.chatMessages.isEmpty()) {
+                item {
+                    TerminalCard {
+                        Text("Ask Gemini about the current chart", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(4.dp))
+                        listOf(
+                            "Why is the current structure bullish or bearish?",
+                            "Where is the nearest liquidity pool?",
+                            "What invalidates this setup?",
+                            "Explain the premium and discount zone."
+                        ).forEach { prompt ->
+                            OutlinedButton(
+                                onClick = { onSendChat(prompt) },
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(48.dp)
+                            ) {
+                                Text(prompt, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+            items(state.chatMessages, key = { it.id }) { msg ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (msg.fromUser) CyanContainer else ObsidianSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, if (msg.fromUser) CyanInfo.copy(alpha = 0.4f) else ObsidianBorder, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            if (msg.fromUser) "You" else msg.providerLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (msg.fromUser) CyanInfo else VioletAi
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(msg.text, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                placeholder = { Text("Ask about BOS, FVG, liquidity...") },
+                modifier = Modifier.weight(1f).testTag("ai_chat_input"),
+                maxLines = 3
+            )
+            Spacer(Modifier.width(8.dp))
+            IconButton(
+                onClick = {
+                    onSendChat(input)
+                    input = ""
+                },
+                enabled = !state.chatStreaming && input.isNotBlank(),
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(EmeraldPrimary, RoundedCornerShape(12.dp))
+                    .testTag("ai_chat_send")
+            ) {
+                if (state.chatStreaming) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = TextOnEmerald, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send question", tint = TextOnEmerald)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TfDropdown(label: String, value: Timeframe, modifier: Modifier, onSelect: (Timeframe) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Column(modifier = modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+        Spacer(Modifier.height(4.dp))
+        Surface(
+            onClick = { open = true },
+            shape = RoundedCornerShape(10.dp),
+            color = ObsidianSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                Text(value.code, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Timeframe.entries.forEach { tf ->
+                DropdownMenuItem(text = { Text(tf.code) }, onClick = { open = false; onSelect(tf) })
+            }
+        }
+    }
+}

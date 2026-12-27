@@ -1,0 +1,451 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiOrchestrator
+import com.example.data.local.AppPreferences
+import com.example.data.local.ChartOverlaySettings
+import com.example.data.local.PreferencesStore
+import com.example.data.model.AiChatMessage
+import com.example.data.model.AiProviderConfig
+import com.example.data.model.AiProviderRunResult
+import com.example.data.model.AiProviderSlot
+import com.example.data.model.BreakMethod
+import com.example.data.model.Candle
+import com.example.data.model.FeedStatus
+import com.example.data.model.Instrument
+import com.example.data.model.MarketQuote
+import com.example.data.model.MtfAnalysisResult
+import com.example.data.model.MtfConfig
+import com.example.data.model.ProviderType
+import com.example.data.model.SessionLevelSet
+import com.example.data.model.SmcAnalysisResult
+import com.example.data.model.SmcConfig
+import com.example.data.model.SupportedInstruments
+import com.example.data.model.Timeframe
+import com.example.data.network.MarketDataService
+import com.example.data.network.NewsArticle
+import com.example.domain.engine.MtfEngine
+import com.example.domain.engine.SessionEngine
+import com.example.domain.engine.SmcEngine
+import com.example.domain.engine.TradingSessionStatus
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class ScannerRow(
+    val instrument: Instrument,
+    val quote: MarketQuote?,
+    val mtf: MtfAnalysisResult
+)
+
+data class MarketUiState(
+    val selectedSymbol: String = "BTCUSDT",
+    val selectedTimeframe: Timeframe = Timeframe.H1,
+    val quotes: Map<String, MarketQuote> = emptyMap(),
+    val quotesLoading: Boolean = true,
+    val quotesError: String? = null,
+    val candles: List<Candle> = emptyList(),
+    val candlesLoading: Boolean = false,
+    val candlesError: String? = null,
+    val smcResult: SmcAnalysisResult? = null,
+    val sessionLevels: SessionLevelSet = SessionLevelSet(),
+    val sessions: List<TradingSessionStatus> = SessionEngine.evaluateSessions(),
+    val mtfConfig: MtfConfig = MtfConfig(),
+    val mtfResult: MtfAnalysisResult? = null,
+    val mtfLoading: Boolean = false,
+    val mtfError: String? = null,
+    val scannerRows: List<ScannerRow> = emptyList(),
+    val scannerLoading: Boolean = false,
+    val aiRunning: Boolean = false,
+    val aiResults: List<AiProviderRunResult> = emptyList(),
+    val aiError: String? = null,
+    val chatMessages: List<AiChatMessage> = emptyList(),
+    val chatStreaming: Boolean = false,
+    val news: List<NewsArticle> = emptyList(),
+    val newsLoading: Boolean = false,
+    val newsError: String? = null,
+    val lastQuoteRefreshMs: Long = 0L,
+    val wsConnected: Boolean = false,
+    val sessionApiKeys: Map<AiProviderSlot, String> = emptyMap()
+) {
+    val selectedInstrument: Instrument get() = SupportedInstruments.bySymbol(selectedSymbol)
+    val selectedQuote: MarketQuote? get() = quotes[selectedSymbol]
+}
+
+class TradingViewModel(
+    private val preferencesStore: PreferencesStore
+) : ViewModel() {
+
+    private val marketService = MarketDataService()
+    private val aiOrchestrator = AiOrchestrator()
+
+    private val _state = MutableStateFlow(MarketUiState())
+    val state: StateFlow<MarketUiState> = _state.asStateFlow()
+
+    val preferences: StateFlow<AppPreferences> = preferencesStore.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppPreferences())
+
+    val aiConfigs: StateFlow<List<AiProviderConfig>> = preferencesStore.aiConfigsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private var wsJob: Job? = null
+    private var lastSmcConfig: SmcConfig = SmcConfig()
+
+    init {
+        refreshQuotes()
+        loadSelectedChart()
+        runMtfAnalysis()
+        startTickerAndSessionLoop()
+        fetchNews()
+    }
+
+    private fun startTickerAndSessionLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(30_000L)
+                _state.update { it.copy(sessions = SessionEngine.evaluateSessions()) }
+                refreshQuotes(silent = true)
+            }
+        }
+    }
+
+    fun refreshQuotes(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) _state.update { it.copy(quotesLoading = true, quotesError = null) }
+            try {
+                val quotes = marketService.fetchAllQuotes()
+                _state.update {
+                    it.copy(
+                        quotes = quotes,
+                        quotesLoading = false,
+                        quotesError = null,
+                        lastQuoteRefreshMs = System.currentTimeMillis()
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        quotesLoading = false,
+                        quotesError = e.localizedMessage ?: "Failed to refresh market quotes."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectInstrument(symbol: String) {
+        val inst = SupportedInstruments.bySymbol(symbol)
+        val validTf = if (_state.value.selectedTimeframe in inst.supportedTimeframes) {
+            _state.value.selectedTimeframe
+        } else {
+            inst.supportedTimeframes.firstOrNull() ?: Timeframe.H1
+        }
+        _state.update {
+            it.copy(
+                selectedSymbol = inst.symbol,
+                selectedTimeframe = validTf,
+                aiResults = emptyList(),
+                aiError = null
+            )
+        }
+        viewModelScope.launch { preferencesStore.setDefaultSymbol(inst.symbol) }
+        loadSelectedChart(force = true)
+        runMtfAnalysis()
+    }
+
+    fun selectTimeframe(timeframe: Timeframe) {
+        _state.update { it.copy(selectedTimeframe = timeframe) }
+        loadSelectedChart(force = true)
+    }
+
+    fun loadSelectedChart(force: Boolean = false) {
+        val inst = _state.value.selectedInstrument
+        val tf = _state.value.selectedTimeframe
+        wsJob?.cancel()
+        _state.update { it.copy(candlesLoading = true, candlesError = null, wsConnected = false) }
+
+        viewModelScope.launch {
+            val res = marketService.fetchCandles(inst, tf, limit = 180, forceRefresh = force)
+            res.onSuccess { candles ->
+                val smc = SmcEngine.analyze(inst.symbol, tf.code, candles, lastSmcConfig)
+                val sessLevels = SessionEngine.computeSessionLevels(candles)
+                _state.update {
+                    it.copy(
+                        candles = candles,
+                        candlesLoading = false,
+                        candlesError = null,
+                        smcResult = smc,
+                        sessionLevels = sessLevels
+                    )
+                }
+                startLiveWebSocket(inst, tf)
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        candles = emptyList(),
+                        candlesLoading = false,
+                        candlesError = err.localizedMessage ?: "Unable to load candles for ${inst.symbol}.",
+                        smcResult = null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startLiveWebSocket(inst: Instrument, tf: Timeframe) {
+        if (inst.provider != ProviderType.BINANCE_PUBLIC) return
+        wsJob?.cancel()
+        wsJob = viewModelScope.launch {
+            marketService.streamLiveCandle(inst, tf).collect { live ->
+                _state.update { st ->
+                    if (st.selectedSymbol != inst.symbol || st.selectedTimeframe != tf) return@update st
+                    val updated = st.candles.toMutableList()
+                    val idx = updated.indexOfLast { it.openTimeMs == live.openTimeMs }
+                    if (idx >= 0) updated[idx] = live else updated.add(live)
+                    val trimmed = updated.takeLast(200)
+                    val liveQuote = st.quotes[inst.symbol]?.copy(
+                        price = live.close,
+                        feedStatus = FeedStatus.LIVE,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                    val quotes = if (liveQuote != null) st.quotes + (inst.symbol to liveQuote) else st.quotes
+                    val newSmc = if (live.closed || st.smcResult == null) {
+                        SmcEngine.analyze(inst.symbol, tf.code, trimmed, lastSmcConfig)
+                    } else st.smcResult
+                    st.copy(
+                        candles = trimmed,
+                        quotes = quotes,
+                        smcResult = newSmc,
+                        wsConnected = true
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateMtfConfig(config: MtfConfig) {
+        _state.update { it.copy(mtfConfig = config) }
+        if (MtfEngine.isValidHierarchy(config)) {
+            runMtfAnalysis()
+        } else {
+            _state.update { it.copy(mtfError = "Timeframes must be ordered strictly: DTF > MTF > ETF.") }
+        }
+    }
+
+    fun runMtfAnalysis() {
+        val inst = _state.value.selectedInstrument
+        val cfg = _state.value.mtfConfig
+        if (inst.provider != ProviderType.BINANCE_PUBLIC) {
+            _state.update {
+                it.copy(
+                    mtfLoading = false,
+                    mtfResult = null,
+                    mtfError = "${inst.symbol} uses ${inst.provider.displayName} (intraday candles required for multi-timeframe SMC analysis)."
+                )
+            }
+            return
+        }
+        if (!MtfEngine.isValidHierarchy(cfg)) {
+            _state.update { it.copy(mtfError = "Select DTF > MTF > ETF in descending order.") }
+            return
+        }
+
+        viewModelScope.launch {
+            _state.update { it.copy(mtfLoading = true, mtfError = null) }
+            val dtfRes = marketService.fetchCandles(inst, cfg.directionTf, limit = 160)
+            val mtfRes = marketService.fetchCandles(inst, cfg.middleTf, limit = 160)
+            val etfRes = marketService.fetchCandles(inst, cfg.entryTf, limit = 160)
+
+            val err = dtfRes.exceptionOrNull() ?: mtfRes.exceptionOrNull() ?: etfRes.exceptionOrNull()
+            if (err != null) {
+                _state.update { it.copy(mtfLoading = false, mtfError = err.localizedMessage ?: "Failed to load multi-timeframe candles.") }
+                return@launch
+            }
+            val dtfSmc = SmcEngine.analyze(inst.symbol, cfg.directionTf.code, dtfRes.getOrThrow(), lastSmcConfig)
+            val mtfSmc = SmcEngine.analyze(inst.symbol, cfg.middleTf.code, mtfRes.getOrThrow(), lastSmcConfig)
+            val etfSmc = SmcEngine.analyze(inst.symbol, cfg.entryTf.code, etfRes.getOrThrow(), lastSmcConfig)
+            val result = MtfEngine.analyze(inst.symbol, cfg, dtfSmc, mtfSmc, etfSmc)
+            _state.update { it.copy(mtfLoading = false, mtfResult = result, mtfError = null) }
+        }
+    }
+
+    fun runMarketScanner() {
+        viewModelScope.launch {
+            _state.update { it.copy(scannerLoading = true) }
+            val cfg = _state.value.mtfConfig
+            val rows = mutableListOf<ScannerRow>()
+            for (inst in SupportedInstruments.liveSymbols) {
+                val d = marketService.fetchCandles(inst, cfg.directionTf, 120).getOrNull() ?: continue
+                val m = marketService.fetchCandles(inst, cfg.middleTf, 120).getOrNull() ?: continue
+                val e = marketService.fetchCandles(inst, cfg.entryTf, 120).getOrNull() ?: continue
+                val res = MtfEngine.analyze(
+                    inst.symbol,
+                    cfg,
+                    SmcEngine.analyze(inst.symbol, cfg.directionTf.code, d, lastSmcConfig),
+                    SmcEngine.analyze(inst.symbol, cfg.middleTf.code, m, lastSmcConfig),
+                    SmcEngine.analyze(inst.symbol, cfg.entryTf.code, e, lastSmcConfig)
+                )
+                rows += ScannerRow(inst, _state.value.quotes[inst.symbol], res)
+            }
+            _state.update { it.copy(scannerRows = rows, scannerLoading = false) }
+        }
+    }
+
+    fun runAiAnalysis(compareAll: Boolean = false) {
+        val mtf = _state.value.mtfResult
+        if (mtf == null) {
+            _state.update { it.copy(aiError = "Run Multi-Timeframe analysis on a live instrument first.") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(aiRunning = true, aiError = null, aiResults = emptyList()) }
+            val results = mutableListOf<AiProviderRunResult>()
+            val gemini = aiOrchestrator.analyzeWithGemini(mtf)
+            results += gemini
+
+            if (compareAll) {
+                val configs = aiConfigs.value.filter { it.slot != AiProviderSlot.GEMINI && it.enabled }
+                val keys = _state.value.sessionApiKeys
+                configs.forEach { cfg ->
+                    val key = keys[cfg.slot].orEmpty()
+                    if (key.isNotBlank()) {
+                        results += aiOrchestrator.analyzeWithTauric(cfg, key, mtf)
+                    } else {
+                        results += AiProviderRunResult(
+                            slot = cfg.slot,
+                            success = false,
+                            error = "Session API key not entered for ${cfg.slot.displayName}."
+                        )
+                    }
+                }
+            }
+
+            _state.update {
+                it.copy(
+                    aiRunning = false,
+                    aiResults = results,
+                    aiError = if (results.none { r -> r.success }) results.firstOrNull()?.error else null
+                )
+            }
+        }
+    }
+
+    fun sendChatMessage(question: String) {
+        val smc = _state.value.smcResult ?: return
+        val trimmed = question.trim()
+        if (trimmed.isEmpty() || _state.value.chatStreaming) return
+        val now = System.currentTimeMillis()
+        val userMsg = AiChatMessage("u_$now", fromUser = true, text = trimmed, timestampMs = now)
+        val placeholderId = "m_$now"
+        val modelMsg = AiChatMessage(placeholderId, fromUser = false, text = "Analyzing chart evidence...", timestampMs = now)
+        val priorHistory = _state.value.chatMessages.map { it.fromUser to it.text }
+
+        _state.update {
+            it.copy(
+                chatMessages = it.chatMessages + userMsg + modelMsg,
+                chatStreaming = true
+            )
+        }
+
+        viewModelScope.launch {
+            val res = aiOrchestrator.askChartQuestion(
+                question = trimmed,
+                smcContext = smc,
+                mtfContext = _state.value.mtfResult,
+                history = priorHistory,
+                onStreamChunk = { partial ->
+                    _state.update { st ->
+                        st.copy(chatMessages = st.chatMessages.map {
+                            if (it.id == placeholderId) it.copy(text = partial) else it
+                        })
+                    }
+                }
+            )
+            res.onFailure { err ->
+                _state.update { st ->
+                    st.copy(
+                        chatMessages = st.chatMessages.map {
+                            if (it.id == placeholderId) it.copy(text = "Error: ${err.localizedMessage ?: "Failed to query Gemini"}") else it
+                        },
+                        chatStreaming = false
+                    )
+                }
+            }.onSuccess { finalText ->
+                _state.update { st ->
+                    st.copy(
+                        chatMessages = st.chatMessages.map {
+                            if (it.id == placeholderId) it.copy(text = finalText) else it
+                        },
+                        chatStreaming = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun fetchNews() {
+        viewModelScope.launch {
+            _state.update { it.copy(newsLoading = true, newsError = null) }
+            val res = marketService.fetchPublicMacroNews()
+            res.onSuccess { articles ->
+                _state.update { it.copy(news = articles, newsLoading = false) }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        newsLoading = false,
+                        newsError = "Public macro feed unreachable: ${err.localizedMessage ?: "offline"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateOverlays(overlays: ChartOverlaySettings) {
+        viewModelScope.launch { preferencesStore.updateOverlays(overlays) }
+    }
+
+    fun updateSmcConfig(extBars: Int, intBars: Int, method: BreakMethod) {
+        lastSmcConfig = SmcConfig(
+            externalLeftBars = extBars,
+            externalRightBars = extBars,
+            internalLeftBars = intBars,
+            internalRightBars = intBars,
+            breakMethod = method
+        )
+        viewModelScope.launch { preferencesStore.updateSmcConfig(extBars, intBars, method) }
+        val candles = _state.value.candles
+        if (candles.isNotEmpty()) {
+            val smc = SmcEngine.analyze(_state.value.selectedSymbol, _state.value.selectedTimeframe.code, candles, lastSmcConfig)
+            _state.update { it.copy(smcResult = smc) }
+        }
+    }
+
+    fun updateTimezone(tzId: String) {
+        viewModelScope.launch { preferencesStore.setTimezone(tzId) }
+    }
+
+    fun updateRiskDefaults(balance: Double, riskPct: Double, minRr: Double) {
+        viewModelScope.launch { preferencesStore.setRiskDefaults(balance, riskPct, minRr) }
+    }
+
+    fun updateNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesStore.setNotificationsEnabled(enabled) }
+    }
+
+    fun saveTauricProvider(slot: AiProviderSlot, baseUrl: String, modelId: String, sessionKey: String, enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.saveTauricEndpoint(slot, baseUrl, modelId, enabled)
+        }
+        _state.update {
+            it.copy(sessionApiKeys = it.sessionApiKeys + (slot to sessionKey.trim()))
+        }
+    }
+}

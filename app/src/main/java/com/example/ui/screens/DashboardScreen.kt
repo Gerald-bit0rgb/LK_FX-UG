@@ -1,0 +1,496 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.core.FormatUtils
+import com.example.core.TimeUtils
+import com.example.data.model.AssetClass
+import com.example.data.model.FeedStatus
+import com.example.data.model.MarketQuote
+import com.example.data.model.SupportedInstruments
+import com.example.domain.engine.PerformanceSummary
+import com.example.domain.engine.SessionEngine
+import com.example.ui.components.BiasBadge
+import com.example.ui.components.FeedStatusBadge
+import com.example.ui.components.MetricCell
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.SetupStatusBadge
+import com.example.ui.components.StatusPill
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberWarn
+import com.example.ui.theme.BearishRed
+import com.example.ui.theme.BullishGreen
+import com.example.ui.theme.CyanInfo
+import com.example.ui.theme.EmeraldContainer
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.MonoPriceLarge
+import com.example.ui.theme.MonoPriceMedium
+import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ObsidianSurfaceVariant
+import com.example.ui.theme.TextOnEmerald
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
+import com.example.ui.theme.VioletAi
+import com.example.ui.viewmodel.MarketUiState
+
+@Composable
+fun DashboardScreen(
+    state: MarketUiState,
+    tzId: String,
+    performance: PerformanceSummary,
+    activeAlertsCount: Int,
+    unreadNotifsCount: Int,
+    onSelectSymbol: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenChart: () -> Unit,
+    onOpenAnalysis: () -> Unit,
+    onOpenAlerts: () -> Unit,
+    onOpenJournal: () -> Unit
+) {
+    val quote = state.selectedQuote
+    val smc = state.smcResult
+    val mtf = state.mtfResult
+    val overlaps = SessionEngine.activeOverlaps(state.sessions)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Header Bar
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("LK_FX", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
+                        Spacer(Modifier.width(8.dp))
+                        StatusPill("TERMINAL", EmeraldPrimary, EmeraldContainer, showDot = true)
+                    }
+                    Text(
+                        text = "Timezone: ${TimeUtils.tzShortLabel(tzId)} · ${TimeUtils.formatTimeOnly(System.currentTimeMillis(), tzId)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenAlerts,
+                        modifier = Modifier.testTag("dashboard_alerts_button")
+                    ) {
+                        Icon(
+                            Icons.Outlined.NotificationsActive,
+                            contentDescription = "Alerts and Notifications",
+                            tint = if (unreadNotifsCount > 0) GoldAccent else TextSecondary
+                        )
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("dashboard_refresh_button")
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh markets", tint = TextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Active Trading Session Banner
+        item {
+            val activeSessions = state.sessions.filter { it.active }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (overlaps.isNotEmpty()) EmeraldContainer else ObsidianSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, if (overlaps.isNotEmpty()) EmeraldPrimary.copy(alpha = 0.4f) else ObsidianBorder, RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            Icons.Outlined.Schedule,
+                            contentDescription = null,
+                            tint = if (overlaps.isNotEmpty()) EmeraldPrimary else GoldAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = when {
+                                    overlaps.isNotEmpty() -> overlaps.first()
+                                    activeSessions.isNotEmpty() -> "${activeSessions.joinToString(" · ") { it.name }} Active"
+                                    else -> "Major FX Sessions Closed (Weekend/Off-hours)"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "DST-adjusted sessions displayed in ${TimeUtils.tzShortLabel(tzId)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Selected Instrument Hero Card
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF0E1B24), Color(0xFF0D1420), Color(0xFF101926))
+                        )
+                    )
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp))
+                    .padding(16.dp)
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = state.selectedSymbol,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${state.selectedInstrument.provider.displayName} · ${state.selectedTimeframe.code}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        FeedStatusBadge(quote?.feedStatus ?: FeedStatus.CONNECTING, wsLive = state.wsConnected)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = FormatUtils.formatPrice(quote?.price, state.selectedSymbol),
+                            style = MonoPriceLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val pct = quote?.changePercent24h
+                        val pctColor = when {
+                            pct == null -> TextTertiary
+                            pct >= 0 -> BullishGreen
+                            else -> BearishRed
+                        }
+                        Text(
+                            text = FormatUtils.formatPercent(pct),
+                            style = MonoPriceMedium,
+                            color = pctColor
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        MetricCell("Bid", FormatUtils.formatPrice(quote?.bid, state.selectedSymbol), Modifier.weight(1f))
+                        MetricCell("Ask", FormatUtils.formatPrice(quote?.ask, state.selectedSymbol), Modifier.weight(1f))
+                        MetricCell("Spread", FormatUtils.formatPrice(quote?.spread, state.selectedSymbol), Modifier.weight(1f))
+                        MetricCell("24h Vol", FormatUtils.formatVolume(quote?.volume24h), Modifier.weight(1f))
+                    }
+                    quote?.statusDetail?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = AmberWarn)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onOpenChart,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("dashboard_open_chart"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald)
+                        ) {
+                            Icon(Icons.Outlined.CandlestickChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Chart")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAnalysis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("dashboard_run_ai"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = CyanInfo, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("AI Analysis", color = CyanInfo)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Market Structure Overview
+        item {
+            TerminalCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Market Structure (${state.selectedTimeframe.code})", style = MaterialTheme.typography.titleMedium)
+                    smc?.let { BiasBadge(it.bias) }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (smc == null) {
+                    Text(
+                        state.candlesError ?: "Select a live instrument to compute SMC/ICT structure.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricCell(
+                            "Latest BOS",
+                            smc.latestBos?.let { FormatUtils.formatPrice(it.levelPrice, state.selectedSymbol) } ?: "None",
+                            smc.latestBos?.let { if (it.direction.name == "BULLISH") BullishGreen else BearishRed } ?: TextSecondary,
+                            Modifier.weight(1f)
+                        )
+                        MetricCell(
+                            "Latest CHOCH",
+                            smc.latestChoch?.let { FormatUtils.formatPrice(it.levelPrice, state.selectedSymbol) } ?: "None",
+                            smc.latestChoch?.let { if (it.direction.name == "BULLISH") BullishGreen else BearishRed } ?: TextSecondary,
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricCell(
+                            "Swing High",
+                            smc.lastConfirmedSwingHigh?.let { FormatUtils.formatPrice(it.price, state.selectedSymbol) } ?: "N/A",
+                            Modifier.weight(1f)
+                        )
+                        MetricCell(
+                            "Swing Low",
+                            smc.lastConfirmedSwingLow?.let { FormatUtils.formatPrice(it.price, state.selectedSymbol) } ?: "N/A",
+                            Modifier.weight(1f)
+                        )
+                        MetricCell(
+                            "P/D Zone",
+                            smc.premiumDiscount?.let { "${it.zoneLabel} (${it.rangePercent.toInt()}%)" } ?: "N/A",
+                            smc.premiumDiscount?.let { if (it.zoneLabel == "Discount") BullishGreen else if (it.zoneLabel == "Premium") BearishRed else AmberWarn } ?: TextSecondary,
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(smc.summaryExplanation, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            }
+        }
+
+        // AI & MTF Overview Card
+        item {
+            TerminalCard(onClick = onOpenAnalysis) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = VioletAi, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("MTF & Gemini AI Status", style = MaterialTheme.typography.titleMedium)
+                    }
+                    if (mtf != null) SetupStatusBadge(mtf.status)
+                }
+                Spacer(Modifier.height(8.dp))
+                val latestAi = state.aiResults.firstOrNull { it.success }?.report
+                Text(
+                    text = when {
+                        latestAi != null -> "${latestAi.providerName}: ${latestAi.marketDirection} — ${latestAi.explanation.take(140)}..."
+                        mtf != null -> "Hierarchy ${mtf.config.directionTf.code}→${mtf.config.middleTf.code}→${mtf.config.entryTf.code}. ${mtf.missingConditions.size} condition(s) missing. Tap to run Gemini analysis."
+                        else -> "Gemini AI ready via Firebase AI Logic (no API key needed)."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+        }
+
+        // Trading Activity Snapshot
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TerminalCard(modifier = Modifier.weight(1f), onClick = onOpenJournal) {
+                    Text("JOURNAL", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Spacer(Modifier.height(4.dp))
+                    Text("${performance.totalTrades}", style = MonoPriceMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        text = performance.winRate?.let { "WR ${String.format(java.util.Locale.US, "%.0f%%", it)}" } ?: "No closed trades",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+                TerminalCard(modifier = Modifier.weight(1f), onClick = onOpenJournal) {
+                    Text("NET P&L", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (performance.closedTrades == 0) "$0.00" else FormatUtils.formatCurrency(performance.netPnl),
+                        style = MonoPriceMedium,
+                        color = when {
+                            performance.netPnl > 0 -> BullishGreen
+                            performance.netPnl < 0 -> BearishRed
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    Text("${performance.openTrades} open", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                TerminalCard(modifier = Modifier.weight(1f), onClick = onOpenAlerts) {
+                    Text("ALERTS", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+                    Spacer(Modifier.height(4.dp))
+                    Text("$activeAlertsCount", style = MonoPriceMedium, color = GoldAccent)
+                    Text("$unreadNotifsCount unread", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            }
+        }
+
+        // Watchlist Header
+        item {
+            SectionHeader(
+                title = "Live Markets & References",
+                subtitle = "Public feeds labeled honestly · Tap any instrument to analyze"
+            )
+        }
+
+        // Quick horizontal crypto chips
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SupportedInstruments.liveSymbols.forEach { inst ->
+                    val selected = inst.symbol == state.selectedSymbol
+                    val q = state.quotes[inst.symbol]
+                    Surface(
+                        onClick = { onSelectSymbol(inst.symbol) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) EmeraldContainer else ObsidianSurface,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .border(1.dp, if (selected) EmeraldPrimary else ObsidianBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(inst.symbol, style = MaterialTheme.typography.labelLarge, color = if (selected) EmeraldPrimary else MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                FormatUtils.formatPercent(q?.changePercent24h),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if ((q?.changePercent24h ?: 0.0) >= 0) BullishGreen else BearishRed
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Full market table grouped honestly
+        items(SupportedInstruments.list, key = { it.symbol }) { inst ->
+            val q: MarketQuote? = state.quotes[inst.symbol]
+            val selected = inst.symbol == state.selectedSymbol
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) EmeraldContainer.copy(alpha = 0.5f) else ObsidianSurface)
+                    .border(1.dp, if (selected) EmeraldPrimary.copy(alpha = 0.5f) else ObsidianBorder, RoundedCornerShape(12.dp))
+                    .clickable { onSelectSymbol(inst.symbol) }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(inst.symbol, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                        Spacer(Modifier.width(6.dp))
+                        StatusPill(inst.assetClass.label, if (inst.assetClass == AssetClass.METALS) GoldAccent else TextSecondary, ObsidianSurfaceVariant)
+                    }
+                    Text(
+                        "${inst.provider.displayName}" + (if (inst.note != null) " · ${inst.note}" else ""),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextTertiary,
+                        maxLines = 1
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = if (q?.price != null) FormatUtils.formatPrice(q.price, inst.symbol) else "N/A",
+                        style = MonoPriceMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FeedStatusBadge(q?.feedStatus ?: FeedStatus.UNAVAILABLE)
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}

@@ -1,0 +1,143 @@
+{
+  "entities": {
+    "JournalTrade": {
+      "title": "JournalTrade",
+      "description": "User-owned trading journal entry with optional execution and discipline notes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "symbol": { "type": "string", "description": "Instrument ticker e.g. BTCUSDT" },
+        "direction": { "type": "string", "enum": ["LONG", "SHORT"] },
+        "status": { "type": "string", "enum": ["OPEN", "WIN", "LOSS", "BREAKEVEN"] },
+        "entryPrice": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "exitPrice": { "type": "number" },
+        "positionSize": { "type": "number" },
+        "riskPercent": { "type": "number" },
+        "plannedRr": { "type": "number" },
+        "actualPnl": { "type": "number" },
+        "rMultiple": { "type": "number" },
+        "sessionName": { "type": "string" },
+        "timeframe": { "type": "string" },
+        "strategy": { "type": "string" },
+        "setupNotes": { "type": "string" },
+        "entryReason": { "type": "string" },
+        "exitReason": { "type": "string" },
+        "lessonsLearned": { "type": "string" },
+        "emotionNotes": { "type": "string" },
+        "followedRules": { "type": "boolean" },
+        "followedRisk": { "type": "boolean" },
+        "screenshotUri": { "type": "string" },
+        "signalId": { "type": "string" },
+        "entryTimeMs": { "type": "integer" },
+        "exitTimeMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "symbol", "direction", "status", "entryPrice", "stopLoss", "takeProfit", "positionSize", "riskPercent", "plannedRr", "sessionName", "timeframe", "strategy", "setupNotes", "entryReason", "exitReason", "lessonsLearned", "emotionNotes", "followedRules", "followedRisk", "entryTimeMs", "createdAt", "updatedAt"]
+    },
+    "PriceAlert": {
+      "title": "PriceAlert",
+      "description": "User-configured market price or session level alert.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "condition": { "type": "string", "enum": ["CROSS_ABOVE", "CROSS_BELOW", "PCT_MOVE", "SESSION_HIGH", "SESSION_LOW", "PDH", "PDL"] },
+        "targetValue": { "type": "number" },
+        "timeframe": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "TRIGGERED", "PAUSED", "EXPIRED"] },
+        "note": { "type": "string" },
+        "lastTriggeredAtMs": { "type": "integer" },
+        "triggerPrice": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "condition", "targetValue", "timeframe", "status", "note", "createdAt", "updatedAt"]
+    },
+    "SavedDrawing": {
+      "title": "SavedDrawing",
+      "description": "Persistent chart annotation or Fibonacci drawing tied to symbol and timeframe.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "timeframe": { "type": "string" },
+        "drawingType": { "type": "string", "enum": ["HORIZONTAL_LINE", "TRENDLINE", "RECTANGLE", "FIBONACCI"] },
+        "price1": { "type": "number" },
+        "time1Ms": { "type": "integer" },
+        "price2": { "type": "number" },
+        "time2Ms": { "type": "integer" },
+        "colorHex": { "type": "integer" },
+        "label": { "type": "string" },
+        "reversed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "timeframe", "drawingType", "price1", "time1Ms", "colorHex", "label", "reversed", "createdAt", "updatedAt"]
+    },
+    "SavedAnalysis": {
+      "title": "SavedAnalysis",
+      "description": "Archived multi-timeframe SMC/ICT or AI trading analysis report.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "directionTf": { "type": "string" },
+        "middleTf": { "type": "string" },
+        "entryTf": { "type": "string" },
+        "bias": { "type": "string" },
+        "setupStatus": { "type": "string" },
+        "provider": { "type": "string" },
+        "entryPrice": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "riskReward": { "type": "number" },
+        "summary": { "type": "string" },
+        "invalidation": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "directionTf", "middleTf", "entryTf", "bias", "setupStatus", "provider", "summary", "invalidation", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "In-app notification entry for alerts, AI completion, signals, or system events.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string", "enum": ["ALERT", "SIGNAL", "AI", "NEWS", "SYSTEM"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "symbol": { "type": "string" },
+        "unread": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "title", "message", "symbol", "unread", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/JournalTrade" },
+      "description": "Private user trading journal records."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PriceAlert" },
+      "description": "Private user price and session alerts."
+    },
+    "/users/{userId}/drawings/{drawingId}": {
+      "schema": { "$ref": "#/entities/SavedDrawing" },
+      "description": "Private user chart drawings."
+    },
+    "/users/{userId}/analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/SavedAnalysis" },
+      "description": "Archived user SMC/ICT and AI analysis snapshots."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "In-app notification center entries."
+    }
+  }
+}

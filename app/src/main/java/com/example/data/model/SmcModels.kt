@@ -1,0 +1,209 @@
+package com.example.data.model
+
+enum class MarketBias(val label: String) {
+    BULLISH("Bullish"),
+    BEARISH("Bearish"),
+    RANGING("Ranging"),
+    UNCLEAR("Unclear")
+}
+
+enum class SwingType {
+    HIGH,
+    LOW
+}
+
+enum class StructureLabel(val short: String) {
+    HH("HH"),
+    HL("HL"),
+    LH("LH"),
+    LL("LL")
+}
+
+enum class BreakMethod(val label: String) {
+    CANDLE_CLOSE("Candle Close"),
+    WICK("Wick Break")
+}
+
+enum class StructureTier(val label: String) {
+    INTERNAL("Internal"),
+    EXTERNAL("External")
+}
+
+enum class StructureEventType(val label: String) {
+    BOS("BOS"),
+    CHOCH("CHOCH"),
+    MSS("MSS")
+}
+
+enum class MitigationStatus(val label: String) {
+    UNMITIGATED("Unmitigated"),
+    PARTIAL("Partial"),
+    MITIGATED("Mitigated")
+}
+
+enum class LiquiditySide(val label: String) {
+    BUY_SIDE("BSL"),
+    SELL_SIDE("SSL")
+}
+
+data class SwingPoint(
+    val index: Int,
+    val timestampMs: Long,
+    val price: Double,
+    val type: SwingType,
+    val tier: StructureTier,
+    val confirmed: Boolean,
+    val label: StructureLabel? = null,
+    val timeframe: String
+)
+
+data class StructureEvent(
+    val id: String,
+    val type: StructureEventType,
+    val direction: MarketBias,
+    val tier: StructureTier,
+    val levelPrice: Double,
+    val breakPrice: Double,
+    val breakCandleIndex: Int,
+    val brokenSwingIndex: Int,
+    val timestampMs: Long,
+    val timeframe: String,
+    val method: BreakMethod,
+    val hasDisplacement: Boolean = false,
+    val supportedByFvg: Boolean = false,
+    val explanation: String
+)
+
+data class FvgZone(
+    val id: String,
+    val direction: MarketBias,
+    val formationIndex: Int,
+    val timestampMs: Long,
+    val timeframe: String,
+    val upper: Double,
+    val lower: Double,
+    val mitigation: MitigationStatus,
+    val mitigationPercent: Double
+) {
+    val midpoint: Double get() = (upper + lower) / 2.0
+    val gapSize: Double get() = (upper - lower).coerceAtLeast(0.0)
+}
+
+data class OrderBlock(
+    val id: String,
+    val direction: MarketBias,
+    val originIndex: Int,
+    val timestampMs: Long,
+    val timeframe: String,
+    val upper: Double,
+    val lower: Double,
+    val relatedBreakId: String,
+    val relatedBreakLabel: String,
+    val mitigation: MitigationStatus
+)
+
+data class LiquidityLevel(
+    val id: String,
+    val side: LiquiditySide,
+    val price: Double,
+    val label: String,
+    val timestampMs: Long,
+    val equalCount: Int = 1,
+    val swept: Boolean = false
+)
+
+data class LiquiditySweep(
+    val id: String,
+    val levelLabel: String,
+    val levelPrice: Double,
+    val sweepExtreme: Double,
+    val direction: MarketBias, // BULLISH sweep = swept SSL then reclaimed up
+    val candleIndex: Int,
+    val timestampMs: Long,
+    val reclaimed: Boolean,
+    val method: BreakMethod,
+    val explanation: String
+)
+
+data class PremiumDiscountRange(
+    val swingHigh: Double,
+    val swingLow: Double,
+    val highTimeMs: Long,
+    val lowTimeMs: Long,
+    val currentPrice: Double,
+    val tier: StructureTier
+) {
+    val equilibrium: Double get() = (swingHigh + swingLow) / 2.0
+    val rangePercent: Double
+        get() {
+            val span = (swingHigh - swingLow).coerceAtLeast(1e-9)
+            return ((currentPrice - swingLow) / span * 100.0).coerceIn(0.0, 100.0)
+        }
+    val zoneLabel: String
+        get() = when {
+            rangePercent > 52.0 -> "Premium"
+            rangePercent < 48.0 -> "Discount"
+            else -> "Equilibrium"
+        }
+}
+
+data class DisplacementEvent(
+    val candleIndex: Int,
+    val timestampMs: Long,
+    val direction: MarketBias,
+    val bodyRatio: Double,
+    val atrMultiple: Double
+)
+
+data class SmcConfig(
+    val externalLeftBars: Int = 4,
+    val externalRightBars: Int = 4,
+    val internalLeftBars: Int = 2,
+    val internalRightBars: Int = 2,
+    val breakMethod: BreakMethod = BreakMethod.CANDLE_CLOSE,
+    val sweepMethod: BreakMethod = BreakMethod.CANDLE_CLOSE,
+    val equalLevelTolerancePct: Double = 0.08,
+    val minFvgPct: Double = 0.02,
+    val displacementAtrMultiple: Double = 1.4
+)
+
+data class SmcAnalysisResult(
+    val symbol: String,
+    val timeframe: String,
+    val analyzedAtMs: Long,
+    val lastCandleTimeMs: Long,
+    val currentPrice: Double,
+    val bias: MarketBias,
+    val externalSwings: List<SwingPoint>,
+    val internalSwings: List<SwingPoint>,
+    val structureEvents: List<StructureEvent>,
+    val fvgs: List<FvgZone>,
+    val orderBlocks: List<OrderBlock>,
+    val liquidityLevels: List<LiquidityLevel>,
+    val sweeps: List<LiquiditySweep>,
+    val premiumDiscount: PremiumDiscountRange?,
+    val displacements: List<DisplacementEvent>,
+    val consolidation: Boolean,
+    val summaryExplanation: String
+) {
+    val latestBos: StructureEvent? get() = structureEvents.lastOrNull { it.type == StructureEventType.BOS }
+    val latestChoch: StructureEvent? get() = structureEvents.lastOrNull { it.type == StructureEventType.CHOCH }
+    val latestMss: StructureEvent? get() = structureEvents.lastOrNull { it.type == StructureEventType.MSS }
+    val lastConfirmedSwingHigh: SwingPoint? get() = externalSwings.lastOrNull { it.type == SwingType.HIGH && it.confirmed }
+    val lastConfirmedSwingLow: SwingPoint? get() = externalSwings.lastOrNull { it.type == SwingType.LOW && it.confirmed }
+    val unmitigatedFvgs: List<FvgZone> get() = fvgs.filter { it.mitigation != MitigationStatus.MITIGATED }
+    val activeOrderBlocks: List<OrderBlock> get() = orderBlocks.filter { it.mitigation != MitigationStatus.MITIGATED }
+}
+
+data class SessionLevelSet(
+    val asianHigh: Double? = null,
+    val asianLow: Double? = null,
+    val londonHigh: Double? = null,
+    val londonLow: Double? = null,
+    val newYorkHigh: Double? = null,
+    val newYorkLow: Double? = null,
+    val previousDayHigh: Double? = null,
+    val previousDayLow: Double? = null,
+    val previousWeekHigh: Double? = null,
+    val previousWeekLow: Double? = null
+)
