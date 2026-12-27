@@ -1,6 +1,7 @@
 package com.example.data.network
 
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.model.Candle
 import com.example.data.model.FeedStatus
 import com.example.data.model.Instrument
@@ -72,6 +73,53 @@ class MarketDataService {
 
     private val candleCache = ConcurrentHashMap<String, Pair<Long, List<Candle>>>()
     private val cacheTtlMs = 20_000L
+    private val twelveDataCandleTtlMs = 120_000L
+    private val twelveDataQuoteTtlMs = 90_000L
+    @Volatile private var lastTwelveDataQuoteFetchMs: Long = 0L
+    private val twelveDataQuoteCache = ConcurrentHashMap<String, MarketQuote>()
+
+    private fun resolveTwelveDataKey(): String? {
+        val raw = BuildConfig.TWELVE_DATA_API_KEY.trim()
+        if (raw.isEmpty() || raw == "MY_TWELVE_DATA_API_KEY") return null
+        return raw
+    }
+
+    private fun parseTwelveDataQuote(inst: Instrument, obj: JSONObject, now: Long): MarketQuote {
+        if (obj.optString("status") == "error" || (obj.has("code") && obj.optInt("code") >= 400)) {
+            val msg = obj.optString("message", "Twelve Data error ${obj.optInt("code")}")
+            return MarketQuote(
+                symbol = inst.symbol,
+                providerName = ProviderType.TWELVE_DATA.displayName,
+                feedStatus = FeedStatus.ERROR,
+                statusDetail = msg.take(120)
+            )
+        }
+        val close = obj.optString("close").toDoubleOrNull()
+            ?: obj.optString("price").toDoubleOrNull()
+        val pct = obj.optString("percent_change").toDoubleOrNull()
+        val high = obj.optString("high").toDoubleOrNull()
+        val low = obj.optString("low").toDoubleOrNull()
+        val vol = obj.optString("volume").toDoubleOrNull()
+        val datetime = obj.optString("datetime", "")
+        val marketOpen = obj.optBoolean("is_market_open", true)
+        val note = buildString {
+            append(if (inst.assetClass == com.example.data.model.AssetClass.INDICES) "${inst.providerSymbol} ETF proxy" else inst.providerSymbol)
+            if (!marketOpen) append(" · Market closed")
+            if (datetime.isNotBlank()) append(" · $datetime")
+        }
+        return MarketQuote(
+            symbol = inst.symbol,
+            price = close,
+            changePercent24h = pct,
+            high24h = high,
+            low24h = low,
+            volume24h = vol,
+            providerName = ProviderType.TWELVE_DATA.displayName,
+            feedStatus = if (close != null) (if (marketOpen) FeedStatus.LIVE else FeedStatus.DELAYED) else FeedStatus.ERROR,
+            updatedAtMs = now,
+            statusDetail = note
+        )
+    }
 
     private fun parseBinanceTickers(body: String, now: Long): Map<String, MarketQuote> {
         val parsed = mutableMapOf<String, MarketQuote>()
@@ -256,7 +304,87 @@ class MarketDataService {
             }
         }
 
-        // 3. Populate honest unavailable statuses for markets without free public feeds
+        // 3. Twelve Data Spot Metals & Index ETF Proxies (rate-limit-friendly 90s cache for free tier)
+        val tdSymbols = SupportedInstruments.list.filter { it.provider == ProviderType.TWELVE_DATA }
+        val tdKey = resolveTwelveDataKey()
+        if (tdKey == null) {
+            tdSymbols.forEach { inst ->
+                result[inst.symbol] = MarketQuote(
+                    symbol = inst.symbol,
+                    providerName = ProviderType.TWELVE_DATA.displayName,
+                    feedStatus = FeedStatus.UNAVAILABLE,
+                    statusDetail = "Add TWELVE_DATA_API_KEY in AI Studio Secrets / GitHub Secret"
+                )
+            }
+        } else if ((now - lastTwelveDataQuoteFetchMs) < twelveDataQuoteTtlMs && twelveDataQuoteCache.isNotEmpty()) {
+            tdSymbols.forEach { inst ->
+                twelveDataQuoteCache[inst.symbol]?.let { result[inst.symbol] = it }
+            }
+        } else {
+            try {
+                val joined = tdSymbols.joinToString(",") { it.providerSymbol }
+                val encodedSyms = java.net.URLEncoder.encode(joined, "UTF-8")
+                val encodedKey = java.net.URLEncoder.encode(tdKey, "UTF-8")
+                val req = Request.Builder()
+                    .url("https://api.twelvedata.com/quote?symbol=$encodedSyms&apikey=$encodedKey")
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "LK_FX-Android/1.0")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful && body.isNotBlank()) {
+                        val root = JSONObject(body)
+                        if (root.optString("status") == "error") {
+                            val errMsg = root.optString("message", "Twelve Data API error").take(120)
+                            Log.w(TAG, "Twelve Data quote error: $errMsg")
+                            tdSymbols.forEach { inst ->
+                                result[inst.symbol] = MarketQuote(
+                                    symbol = inst.symbol,
+                                    providerName = ProviderType.TWELVE_DATA.displayName,
+                                    feedStatus = FeedStatus.ERROR,
+                                    statusDetail = errMsg
+                                )
+                            }
+                        } else {
+                            lastTwelveDataQuoteFetchMs = now
+                            tdSymbols.forEach { inst ->
+                                val itemObj = root.optJSONObject(inst.providerSymbol)
+                                    ?: if (tdSymbols.size == 1) root else null
+                                if (itemObj != null) {
+                                    val q = parseTwelveDataQuote(inst, itemObj, now)
+                                    twelveDataQuoteCache[inst.symbol] = q
+                                    result[inst.symbol] = q
+                                }
+                            }
+                        }
+                    } else {
+                        val errMsg = "Twelve Data HTTP ${resp.code}"
+                        Log.w(TAG, errMsg)
+                        tdSymbols.forEach { inst ->
+                            result[inst.symbol] = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
+                                symbol = inst.symbol,
+                                providerName = ProviderType.TWELVE_DATA.displayName,
+                                feedStatus = FeedStatus.ERROR,
+                                statusDetail = errMsg
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                val errMsg = "Twelve Data network error: ${e.javaClass.simpleName}"
+                Log.w(TAG, errMsg)
+                tdSymbols.forEach { inst ->
+                    result[inst.symbol] = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
+                        symbol = inst.symbol,
+                        providerName = ProviderType.TWELVE_DATA.displayName,
+                        feedStatus = FeedStatus.ERROR,
+                        statusDetail = errMsg
+                    )
+                }
+            }
+        }
+
+        // 4. Populate honest unavailable statuses for markets without free public feeds
         SupportedInstruments.list.forEach { inst ->
             if (!result.containsKey(inst.symbol)) {
                 result[inst.symbol] = MarketQuote(
@@ -280,7 +408,8 @@ class MarketDataService {
         val cacheKey = "${instrument.symbol}_${timeframe.code}"
         val cached = candleCache[cacheKey]
         val now = System.currentTimeMillis()
-        if (!forceRefresh && cached != null && (now - cached.first) < cacheTtlMs) {
+        val ttl = if (instrument.provider == ProviderType.TWELVE_DATA) twelveDataCandleTtlMs else cacheTtlMs
+        if (!forceRefresh && cached != null && (now - cached.first) < ttl) {
             return@withContext Result.success(cached.second)
         }
 
@@ -407,6 +536,74 @@ class MarketDataService {
                 }
                 if (cached != null) return@withContext Result.success(cached.second)
                 Result.failure(lastErr ?: IllegalStateException("Frankfurter unreachable"))
+            }
+
+            ProviderType.TWELVE_DATA -> {
+                val tdKey = resolveTwelveDataKey()
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("Add TWELVE_DATA_API_KEY in AI Studio Secrets (or GitHub Actions secret) to load ${instrument.symbol} candles.")
+                    )
+                try {
+                    val encodedSym = java.net.URLEncoder.encode(instrument.providerSymbol, "UTF-8")
+                    val encodedKey = java.net.URLEncoder.encode(tdKey, "UTF-8")
+                    val cappedLimit = limit.coerceIn(10, 180)
+                    val url = "https://api.twelvedata.com/time_series?symbol=$encodedSym&interval=${timeframe.twelveDataInterval}&outputsize=$cappedLimit&timezone=UTC&apikey=$encodedKey"
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "LK_FX-Android/1.0")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            return@withContext Result.failure(IllegalStateException("Twelve Data HTTP ${resp.code}"))
+                        }
+                        val root = JSONObject(resp.body?.string().orEmpty())
+                        if (root.optString("status") == "error") {
+                            val msg = root.optString("message", "Twelve Data returned an error").take(140)
+                            return@withContext Result.failure(IllegalStateException(msg))
+                        }
+                        val values = root.optJSONArray("values")
+                            ?: return@withContext Result.failure(IllegalStateException("No candle data returned for ${instrument.symbol}."))
+                        val dtFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                        val dFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                        val stepMs = timeframe.minutes.toLong() * 60_000L
+                        val parsed = ArrayList<Candle>(values.length())
+                        for (i in 0 until values.length()) {
+                            val row = values.getJSONObject(i)
+                            val dtStr = row.optString("datetime", "")
+                            val openMs = (if (dtStr.length > 10) dtFmt.parse(dtStr) else dFmt.parse(dtStr))?.time ?: continue
+                            val open = row.optString("open").toDoubleOrNull() ?: continue
+                            val high = row.optString("high").toDoubleOrNull() ?: continue
+                            val low = row.optString("low").toDoubleOrNull() ?: continue
+                            val close = row.optString("close").toDoubleOrNull() ?: continue
+                            val vol = row.optString("volume").toDoubleOrNull() ?: 0.0
+                            if (open > 0 && high >= low && close > 0) {
+                                val closeMs = openMs + stepMs - 1L
+                                parsed.add(
+                                    Candle(
+                                        openTimeMs = openMs,
+                                        closeTimeMs = closeMs,
+                                        open = open,
+                                        high = high,
+                                        low = low,
+                                        close = close,
+                                        volume = vol,
+                                        closed = closeMs <= now
+                                    )
+                                )
+                            }
+                        }
+                        val clean = parsed.distinctBy { it.openTimeMs }.sortedBy { it.openTimeMs }
+                        if (clean.isEmpty()) {
+                            return@withContext Result.failure(IllegalStateException("No valid candles parsed for ${instrument.symbol}."))
+                        }
+                        candleCache[cacheKey] = now to clean
+                        Result.success(clean)
+                    }
+                } catch (e: Exception) {
+                    if (cached != null) return@withContext Result.success(cached.second)
+                    Result.failure(IllegalStateException("Twelve Data request failed: ${e.javaClass.simpleName}"))
+                }
             }
 
             ProviderType.UNAVAILABLE -> {

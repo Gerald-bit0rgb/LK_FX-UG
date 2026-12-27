@@ -87,7 +87,9 @@ fun MoreToolsHubScreen(
     onTimezoneChange: (String) -> Unit,
     onSmcConfigChange: (Int, Int, BreakMethod) -> Unit,
     onNotificationsToggle: (Boolean) -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    isGuest: Boolean = false,
+    onSignInRequest: () -> Unit = {}
 ) {
     if (selectedTool != null) {
         BackHandler { onSelectTool(null) }
@@ -129,11 +131,13 @@ fun MoreToolsHubScreen(
                 MoreTool.SETTINGS -> SettingsProfileScreen(
                     userEmail = userEmail,
                     userDisplayName = userDisplayName,
+                    isGuest = isGuest,
                     prefs = prefs,
                     onTimezoneChange = onTimezoneChange,
                     onSmcConfigChange = onSmcConfigChange,
                     onNotificationsToggle = onNotificationsToggle,
-                    onSignOut = onSignOut
+                    onSignOut = onSignOut,
+                    onSignInRequest = onSignInRequest
                 )
             }
         }

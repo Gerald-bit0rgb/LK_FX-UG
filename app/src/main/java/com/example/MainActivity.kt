@@ -32,6 +32,8 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -76,12 +78,18 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.MoreTool
 import com.example.ui.screens.MoreToolsHubScreen
 import com.example.ui.screens.ScannerSignalsScreen
+import com.example.data.model.AppNotification
+import com.example.data.model.JournalTrade
+import com.example.data.model.PriceAlert
+import com.example.data.model.SavedDrawing
+import com.example.domain.engine.JournalAnalytics
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.LKFXTheme
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.TextOnEmerald
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.DataUiState
 import com.example.ui.viewmodel.TradingViewModel
@@ -90,6 +98,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 enum class TerminalTab(
     val label: String,
@@ -125,6 +134,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LkFxRootApp() {
     val context = LocalContext.current
+    var guestMode by remember { mutableStateOf(false) }
     val firebaseReady = remember(context) {
         try {
             FirebaseApp.getApps(context).isNotEmpty()
@@ -134,7 +144,18 @@ private fun LkFxRootApp() {
     }
 
     if (!firebaseReady) {
-        MissingFirebaseConfigScreen()
+        if (guestMode) {
+            AuthenticatedTerminal(
+                uid = null,
+                userEmail = null,
+                userDisplayName = null,
+                onRequestSignIn = { guestMode = false }
+            )
+        } else {
+            MissingFirebaseConfigScreen(
+                onContinueWithoutAccount = { guestMode = true }
+            )
+        }
         return
     }
 
@@ -142,27 +163,47 @@ private fun LkFxRootApp() {
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
+            if (auth.currentUser != null) guestMode = false
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    if (currentUser == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        val user = currentUser!!
-        key(user.uid) {
-            AuthenticatedTerminal(
-                uid = user.uid,
-                userEmail = user.email,
-                userDisplayName = user.displayName
+    when {
+        currentUser != null -> {
+            val user = currentUser!!
+            key(user.uid) {
+                AuthenticatedTerminal(
+                    uid = user.uid,
+                    userEmail = user.email,
+                    userDisplayName = user.displayName,
+                    onRequestSignIn = { guestMode = false }
+                )
+            }
+        }
+        guestMode -> {
+            key("guest_mode") {
+                AuthenticatedTerminal(
+                    uid = null,
+                    userEmail = null,
+                    userDisplayName = null,
+                    onRequestSignIn = { guestMode = false }
+                )
+            }
+        }
+        else -> {
+            AuthScreen(
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onContinueWithoutAccount = { guestMode = true }
             )
         }
     }
 }
 
 @Composable
-private fun MissingFirebaseConfigScreen() {
+private fun MissingFirebaseConfigScreen(
+    onContinueWithoutAccount: () -> Unit
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -194,17 +235,18 @@ private fun MissingFirebaseConfigScreen() {
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "This APK was built without app/google-services.json, so Google Sign-In, cloud journal sync, and Gemini AI cannot initialize yet.",
+                    text = "This APK was built without app/google-services.json, so Google Sign-In and cloud sync cannot initialize yet.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     textAlign = TextAlign.Center
                 )
-                Text(
-                    text = "Add app/google-services.json to your private GitHub repository (or set the GOOGLE_SERVICES_JSON_BASE64 Actions secret) and rebuild the APK in GitHub Actions.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    textAlign = TextAlign.Center
-                )
+                Button(
+                    onClick = onContinueWithoutAccount,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Open Live Terminal (No Account)")
+                }
             }
         }
     }
@@ -212,48 +254,63 @@ private fun MissingFirebaseConfigScreen() {
 
 @Composable
 private fun AuthenticatedTerminal(
-    uid: String,
+    uid: String?,
     userEmail: String?,
-    userDisplayName: String?
+    userDisplayName: String?,
+    onRequestSignIn: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember { CredentialManager.create(context) }
+    val isGuest = uid == null
+    val credentialManager = remember(isGuest) { if (!isGuest) CredentialManager.create(context) else null }
 
     val tradingVm: TradingViewModel = viewModel(
-        key = "trading_$uid",
+        key = "trading_${uid ?: "guest"}",
         factory = viewModelFactory {
             initializer { TradingViewModel(PreferencesStore(context.applicationContext)) }
         }
     )
-    val userVm: UserDataViewModel = viewModel(
-        key = "user_$uid",
-        factory = viewModelFactory {
-            initializer { UserDataViewModel(LkFxRepository(context.applicationContext)) }
-        }
-    )
+    // Firestore repository is strictly gated behind a verified Google Sign-In UID.
+    val userVm: UserDataViewModel? = if (uid != null) {
+        viewModel(
+            key = "user_$uid",
+            factory = viewModelFactory {
+                initializer { UserDataViewModel(LkFxRepository(context.applicationContext)) }
+            }
+        )
+    } else null
 
     val marketState by tradingVm.state.collectAsStateWithLifecycle()
     val prefs by tradingVm.preferences.collectAsStateWithLifecycle()
     val aiConfigs by tradingVm.aiConfigs.collectAsStateWithLifecycle()
-    val tradesState by userVm.tradesState.collectAsStateWithLifecycle()
-    val alertsState by userVm.alertsState.collectAsStateWithLifecycle()
-    val drawingsState by userVm.drawingsState.collectAsStateWithLifecycle()
-    val notificationsState by userVm.notificationsState.collectAsStateWithLifecycle()
-    val performance by userVm.performanceSummary.collectAsStateWithLifecycle()
-    val actionMessage by userVm.actionMessage.collectAsStateWithLifecycle()
+
+    val guestCloudMsg = "Sign in with Google (More → Settings) to save & sync to cloud."
+    val tradesState: DataUiState<List<JournalTrade>> = userVm?.tradesState?.collectAsStateWithLifecycle()?.value
+        ?: DataUiState.Error(guestCloudMsg)
+    val alertsState: DataUiState<List<PriceAlert>> = userVm?.alertsState?.collectAsStateWithLifecycle()?.value
+        ?: DataUiState.Error(guestCloudMsg)
+    val drawingsState: DataUiState<List<SavedDrawing>> = userVm?.drawingsState?.collectAsStateWithLifecycle()?.value
+        ?: DataUiState.Success(emptyList())
+    val notificationsState: DataUiState<List<AppNotification>> = userVm?.notificationsState?.collectAsStateWithLifecycle()?.value
+        ?: DataUiState.Error(guestCloudMsg)
+    val performance = userVm?.performanceSummary?.collectAsStateWithLifecycle()?.value
+        ?: remember { JournalAnalytics.compute(emptyList()) }
+    val actionMessage = userVm?.actionMessage?.collectAsStateWithLifecycle()?.value
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val showGuestHint: () -> Unit = {
+        scope.launch { snackbarHostState.showSnackbar(guestCloudMsg) }
+    }
     LaunchedEffect(actionMessage) {
         actionMessage?.let {
             snackbarHostState.showSnackbar(it)
-            userVm.clearActionMessage()
+            userVm?.clearActionMessage()
         }
     }
 
     // Monitor live quotes against user's active price alerts
-    LaunchedEffect(marketState.quotes) {
-        if (marketState.quotes.isNotEmpty()) {
+    LaunchedEffect(marketState.quotes, userVm) {
+        if (userVm != null && marketState.quotes.isNotEmpty()) {
             userVm.evaluateAlerts(marketState.quotes)
         }
     }
@@ -305,8 +362,8 @@ private fun AuthenticatedTerminal(
                     onSelectTimeframe = { tradingVm.selectTimeframe(it) },
                     onRefresh = { tradingVm.loadSelectedChart(force = true) },
                     onUpdateOverlays = { tradingVm.updateOverlays(it) },
-                    onSaveDrawing = { userVm.saveDrawing(it) },
-                    onDeleteDrawing = { userVm.deleteDrawing(it) }
+                    onSaveDrawing = { if (userVm != null) userVm.saveDrawing(it) else showGuestHint() },
+                    onDeleteDrawing = { if (userVm != null) userVm.deleteDrawing(it) else showGuestHint() }
                 )
                 TerminalTab.ANALYSIS -> AnalysisScreen(
                     state = marketState,
@@ -315,7 +372,7 @@ private fun AuthenticatedTerminal(
                     onRunMtf = { tradingVm.runMtfAnalysis() },
                     onRunAi = { tradingVm.runAiAnalysis(it) },
                     onSendChat = { tradingVm.sendChatMessage(it) },
-                    onArchiveAnalysis = { userVm.saveAnalysis(it) }
+                    onArchiveAnalysis = { if (userVm != null) userVm.saveAnalysis(it) else showGuestHint() }
                 )
                 TerminalTab.SIGNALS -> ScannerSignalsScreen(
                     state = marketState,
@@ -325,9 +382,13 @@ private fun AuthenticatedTerminal(
                         currentTab = TerminalTab.CHARTS
                     },
                     onLogSignalToJournal = {
-                        userVm.addTrade(it)
-                        selectedMoreTool = MoreTool.JOURNAL
-                        currentTab = TerminalTab.MORE
+                        if (userVm != null) {
+                            userVm.addTrade(it)
+                            selectedMoreTool = MoreTool.JOURNAL
+                            currentTab = TerminalTab.MORE
+                        } else {
+                            showGuestHint()
+                        }
                     }
                 )
                 TerminalTab.MORE -> MoreToolsHubScreen(
@@ -342,21 +403,23 @@ private fun AuthenticatedTerminal(
                     performance = performance,
                     userEmail = userEmail,
                     userDisplayName = userDisplayName,
-                    onAddTrade = { userVm.addTrade(it) },
-                    onUpdateTrade = { id, map -> userVm.updateTrade(id, map) },
-                    onDeleteTrade = { userVm.deleteTrade(it) },
-                    onAddAlert = { userVm.addAlert(it) },
-                    onToggleAlert = { userVm.toggleAlertStatus(it) },
-                    onDeleteAlert = { userVm.deleteAlert(it) },
-                    onMarkNotifRead = { userVm.markNotificationRead(it) },
-                    onDeleteNotif = { userVm.deleteNotification(it) },
+                    isGuest = isGuest,
+                    onSignInRequest = onRequestSignIn,
+                    onAddTrade = { if (userVm != null) userVm.addTrade(it) else showGuestHint() },
+                    onUpdateTrade = { id, map -> if (userVm != null) userVm.updateTrade(id, map) else showGuestHint() },
+                    onDeleteTrade = { if (userVm != null) userVm.deleteTrade(it) else showGuestHint() },
+                    onAddAlert = { if (userVm != null) userVm.addAlert(it) else showGuestHint() },
+                    onToggleAlert = { if (userVm != null) userVm.toggleAlertStatus(it) else showGuestHint() },
+                    onDeleteAlert = { if (userVm != null) userVm.deleteAlert(it) else showGuestHint() },
+                    onMarkNotifRead = { if (userVm != null) userVm.markNotificationRead(it) else showGuestHint() },
+                    onDeleteNotif = { if (userVm != null) userVm.deleteNotification(it) else showGuestHint() },
                     onRefreshNews = { tradingVm.fetchNews() },
                     onSaveTauric = { s, u, m, k, e -> tradingVm.saveTauricProvider(s, u, m, k, e) },
                     onTimezoneChange = { tradingVm.updateTimezone(it) },
                     onSmcConfigChange = { ext, intB, bm -> tradingVm.updateSmcConfig(ext, intB, bm) },
                     onNotificationsToggle = { tradingVm.updateNotificationsEnabled(it) },
                     onSignOut = {
-                        signOutUser(credentialManager, scope)
+                        credentialManager?.let { cm -> signOutUser(cm, scope) } ?: onRequestSignIn()
                     }
                 )
             }

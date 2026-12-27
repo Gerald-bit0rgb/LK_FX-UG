@@ -169,11 +169,13 @@ private fun TauricConfigCard(
 fun SettingsProfileScreen(
     userEmail: String?,
     userDisplayName: String?,
+    isGuest: Boolean = false,
     prefs: AppPreferences,
     onTimezoneChange: (String) -> Unit,
     onSmcConfigChange: (extBars: Int, intBars: Int, method: BreakMethod) -> Unit,
     onNotificationsToggle: (Boolean) -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onSignInRequest: () -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -184,16 +186,34 @@ fun SettingsProfileScreen(
             TerminalCard {
                 Text("Account Profile", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
-                Text(userDisplayName?.ifBlank { "LK_FX Trader" } ?: "LK_FX Trader", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                Text(userEmail ?: "Authenticated via Google Sign-In", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Text(
+                    if (isGuest) "Guest Mode (No Cloud Account)" else userDisplayName?.ifBlank { "LK_FX Trader" } ?: "LK_FX Trader",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    if (isGuest) "Charts, SMC/ICT, scanner & sessions work live. Sign in to sync journal, alerts & drawings."
+                    else userEmail ?: "Authenticated via Google Sign-In",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = onSignOut,
-                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sign_out_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = BearishRed)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Sign Out", color = BearishRed)
+                if (isGuest) {
+                    Button(
+                        onClick = onSignInRequest,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_sign_in_button")
+                    ) {
+                        Text("Sign in with Google")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sign_out_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = BearishRed)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign Out", color = BearishRed)
+                    }
                 }
             }
         }

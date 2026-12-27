@@ -243,7 +243,7 @@ class TradingViewModel(
     fun runMtfAnalysis() {
         val inst = _state.value.selectedInstrument
         val cfg = _state.value.mtfConfig
-        if (inst.provider != ProviderType.BINANCE_PUBLIC) {
+        if (inst.provider != ProviderType.BINANCE_PUBLIC && inst.provider != ProviderType.TWELVE_DATA) {
             _state.update {
                 it.copy(
                     mtfLoading = false,

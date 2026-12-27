@@ -10,17 +10,18 @@ enum class AssetClass(val label: String) {
 enum class Timeframe(
     val code: String,
     val binanceInterval: String,
+    val twelveDataInterval: String,
     val minutes: Int,
     val rank: Int
 ) {
-    M1("M1", "1m", 1, 1),
-    M5("M5", "5m", 5, 2),
-    M15("M15", "15m", 15, 3),
-    M30("M30", "30m", 30, 4),
-    H1("H1", "1h", 60, 5),
-    H4("H4", "4h", 240, 6),
-    D1("D1", "1d", 1440, 7),
-    W1("W1", "1w", 10080, 8);
+    M1("M1", "1m", "1min", 1, 1),
+    M5("M5", "5m", "5min", 5, 2),
+    M15("M15", "15m", "15min", 15, 3),
+    M30("M30", "30m", "30min", 30, 4),
+    H1("H1", "1h", "1h", 60, 5),
+    H4("H4", "4h", "4h", 240, 6),
+    D1("D1", "1d", "1day", 1440, 7),
+    W1("W1", "1w", "1week", 10080, 8);
 
     companion object {
         fun fromCode(code: String): Timeframe =
@@ -40,6 +41,7 @@ enum class FeedStatus(val label: String) {
 enum class ProviderType(val displayName: String) {
     BINANCE_PUBLIC("Binance Public"),
     FRANKFURTER_ECB("Frankfurter ECB"),
+    TWELVE_DATA("Twelve Data"),
     UNAVAILABLE("Provider Required")
 }
 
@@ -184,12 +186,12 @@ object SupportedInstruments {
         Instrument("AUDUSD", "Aussie / US Dollar", AssetClass.FOREX, ProviderType.FRANKFURTER_ECB, "AUD/USD", dailyOnly, "ECB daily reference close (no intraday ticks)", 100_000.0, "USD"),
         Instrument("USDCAD", "US Dollar / CAD", AssetClass.FOREX, ProviderType.FRANKFURTER_ECB, "USD/CAD", dailyOnly, "ECB daily reference close (no intraday ticks)", 100_000.0, "CAD"),
         Instrument("NZDUSD", "Kiwi / US Dollar", AssetClass.FOREX, ProviderType.FRANKFURTER_ECB, "NZD/USD", dailyOnly, "ECB daily reference close (no intraday ticks)", 100_000.0, "USD"),
-        // Honestly marked unavailable without a licensed provider
-        Instrument("XAUUSD", "Spot Gold / USD", AssetClass.METALS, ProviderType.UNAVAILABLE, "XAUUSD", emptyList(), "No free public intraday spot feed configured", 100.0, "USD"),
-        Instrument("XAGUSD", "Spot Silver / USD", AssetClass.METALS, ProviderType.UNAVAILABLE, "XAGUSD", emptyList(), "No free public intraday spot feed configured", 5_000.0, "USD"),
-        Instrument("NAS100", "Nasdaq 100 Index", AssetClass.INDICES, ProviderType.UNAVAILABLE, "NAS100", emptyList(), "Requires licensed index data provider", null, "USD"),
-        Instrument("US30", "Dow Jones 30", AssetClass.INDICES, ProviderType.UNAVAILABLE, "US30", emptyList(), "Requires licensed index data provider", null, "USD"),
-        Instrument("SPX500", "S&P 500 Index", AssetClass.INDICES, ProviderType.UNAVAILABLE, "SPX500", emptyList(), "Requires licensed index data provider", null, "USD")
+        // Twelve Data (requires TWELVE_DATA_API_KEY via Secrets panel or GitHub Actions secret)
+        Instrument("XAUUSD", "Spot Gold / USD", AssetClass.METALS, ProviderType.TWELVE_DATA, "XAU/USD", allTf, "Spot Gold via Twelve Data (requires TWELVE_DATA_API_KEY)", 100.0, "USD"),
+        Instrument("XAGUSD", "Spot Silver / USD", AssetClass.METALS, ProviderType.TWELVE_DATA, "XAG/USD", allTf, "Spot Silver via Twelve Data (requires TWELVE_DATA_API_KEY)", 5_000.0, "USD"),
+        Instrument("QQQ", "Nasdaq 100 ETF (NAS100)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "QQQ", allTf, "Free-tier ETF proxy for Nasdaq 100 (not futures points)", 1.0, "USD"),
+        Instrument("DIA", "Dow 30 ETF (US30)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "DIA", allTf, "Free-tier ETF proxy for Dow Jones 30 (not futures points)", 1.0, "USD"),
+        Instrument("SPY", "S&P 500 ETF (SPX500)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "SPY", allTf, "Free-tier ETF proxy for S&P 500 (not futures points)", 1.0, "USD")
     )
 
     fun bySymbol(symbol: String): Instrument =

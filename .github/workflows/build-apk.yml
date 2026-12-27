@@ -68,6 +68,17 @@ jobs:
             fi
           fi
 
+      - name: Configure optional market-data secrets (.env)
+        env:
+          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
+        run: |
+          if [ -n "$TWELVE_DATA_API_KEY" ]; then
+            printf 'TWELVE_DATA_API_KEY=%s\n' "$TWELVE_DATA_API_KEY" >> .env
+            echo "Injected TWELVE_DATA_API_KEY into .env from GitHub Secret."
+          else
+            echo "::notice::TWELVE_DATA_API_KEY secret not set; spot metals and index ETF proxies will show setup prompt."
+          fi
+
       - name: Build Debug APK
         run: |
           if [ -f "gradlew" ]; then
