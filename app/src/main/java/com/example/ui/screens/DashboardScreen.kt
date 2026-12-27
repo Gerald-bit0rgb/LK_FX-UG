@@ -474,10 +474,14 @@ fun DashboardScreen(
                         StatusPill(inst.assetClass.label, if (inst.assetClass == AssetClass.METALS) GoldAccent else TextSecondary, ObsidianSurfaceVariant)
                     }
                     Text(
-                        "${inst.provider.displayName}" + (if (inst.note != null) " · ${inst.note}" else ""),
+                        text = if (q?.feedStatus == FeedStatus.ERROR && !q.statusDetail.isNullOrBlank()) {
+                            q.statusDetail
+                        } else {
+                            "${inst.provider.displayName}" + (if (inst.note != null) " · ${inst.note}" else "")
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextTertiary,
-                        maxLines = 1
+                        color = if (q?.feedStatus == FeedStatus.ERROR) AmberWarn else TextTertiary,
+                        maxLines = 2
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {

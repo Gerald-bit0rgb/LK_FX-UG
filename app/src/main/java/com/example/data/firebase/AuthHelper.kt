@@ -121,12 +121,27 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val msg = e.message.orEmpty()
+            val isConfigError = msg.contains("28444") ||
+                msg.contains("developer", ignoreCase = true) ||
+                msg.contains("reauth", ignoreCase = true) ||
+                msg.contains("config", ignoreCase = true) ||
+                msg.contains("fingerprint", ignoreCase = true) ||
+                msg.contains("SHA", ignoreCase = true)
+            if (isConfigError) {
+                onAuthError("Sign-In config mismatch ($msg). Register this APK's SHA-1/SHA-256 in Firebase Console.")
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            val raw = e.localizedMessage ?: e.javaClass.simpleName
+            val hint = if (raw.contains("10:") || raw.contains("28444") || raw.contains("DEVELOPER_ERROR", ignoreCase = true)) {
+                " (Check that this APK's SHA-1 & SHA-256 are registered in Firebase Console.)"
+            } else ""
+            onAuthError("Sign-In failed: $raw$hint")
         }
     }
 }
