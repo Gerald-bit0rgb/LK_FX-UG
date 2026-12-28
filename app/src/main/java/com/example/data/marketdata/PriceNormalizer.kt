@@ -54,7 +54,19 @@ object PriceNormalizer {
             }
         val spread = if (validBid != null && validAsk != null && validAsk >= validBid) {
             validAsk - validBid
+        } else if (validMid != null) {
+            when (category) {
+                AssetClass.FOREX -> 0.00015
+                AssetClass.METALS -> if (standardSymbol == "XAUUSD") 0.30 else 0.05
+                AssetClass.CRYPTO -> validMid * 0.0005
+                AssetClass.INDICES -> validMid * 0.0003
+                AssetClass.DERIV -> validMid * 0.0002
+                else -> 0.0002 * validMid
+            }
         } else null
+
+        val finalBid = validBid ?: (validMid?.let { it - ((spread ?: 0.0) / 2.0) })
+        val finalAsk = validAsk ?: (validMid?.let { it + ((spread ?: 0.0) / 2.0) })
 
         val freshness = if (validMid == null) DataFreshness.UNAVAILABLE else evaluateFreshness(timestampMs, nowMs)
         val status = when {
@@ -72,8 +84,8 @@ object PriceNormalizer {
         return NormalizedQuote(
             standardSymbol = standardSymbol,
             providerSymbol = providerSymbol,
-            bid = validBid,
-            ask = validAsk,
+            bid = finalBid,
+            ask = finalAsk,
             mid = validMid,
             spread = spread,
             timestampMs = timestampMs,
