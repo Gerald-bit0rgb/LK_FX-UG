@@ -566,11 +566,45 @@ private fun AiReportCard(report: AiAnalysisReport, onSave: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         Text("Confidence: ${report.confidenceAssessment}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        if (report.htfContext.isNotBlank() || report.mtfContext.isNotBlank() || report.etfContext.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ObsidianSurfaceVariant, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (report.htfContext.isNotBlank()) {
+                    Text("DTF (Direction): ${report.htfContext}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                if (report.mtfContext.isNotBlank()) {
+                    Text("ETF (Entry): ${report.mtfContext}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                if (report.etfContext.isNotBlank()) {
+                    Text("CETF (Confirm): ${report.etfContext}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                if (report.keyLiquidity.isNotBlank()) {
+                    Text("Liquidity: ${report.keyLiquidity}", style = MaterialTheme.typography.bodySmall, color = CyanInfo)
+                }
+                if (report.relevantPois.isNotBlank()) {
+                    Text("POIs (OB/FVG): ${report.relevantPois}", style = MaterialTheme.typography.bodySmall, color = GoldAccent)
+                }
+            }
+        }
         if (report.supportingEvidence.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Text("Supporting Evidence", style = MaterialTheme.typography.labelLarge, color = BullishGreen)
             Spacer(Modifier.height(4.dp))
             report.supportingEvidence.forEach {
+                Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(bottom = 3.dp))
+            }
+        }
+        if (report.conflictingEvidence.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("Conflicting Evidence", style = MaterialTheme.typography.labelLarge, color = AmberWarn)
+            Spacer(Modifier.height(4.dp))
+            report.conflictingEvidence.forEach {
                 Text("• $it", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(bottom = 3.dp))
             }
         }
@@ -622,10 +656,10 @@ private fun ChartChatTab(
                         Text("Ask Gemini about the current chart", style = MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(4.dp))
                         listOf(
-                            "Why is the current structure bullish or bearish?",
-                            "Where is the nearest liquidity pool?",
-                            "What invalidates this setup?",
-                            "Explain the premium and discount zone."
+                            "Break down DTF → ETF → CETF alignment and HH/HL swings",
+                            "Do we have a confirmed CHOCH/MSS or should I wait?",
+                            "Where are BSL/SSL draws and best OB/FVG entry?",
+                            "Check invalidation, killzone session, and news risk"
                         ).forEach { prompt ->
                             OutlinedButton(
                                 onClick = { onSendChat(prompt) },

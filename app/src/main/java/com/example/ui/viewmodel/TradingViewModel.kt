@@ -400,7 +400,7 @@ class TradingViewModel(
         _state.update {
             it.copy(
                 mtfConfig = config,
-                mtfError = if (MtfEngine.isValidHierarchy(config)) null else "Timeframes must be ordered strictly: DTF > MTF > ETF."
+                mtfError = if (MtfEngine.isValidHierarchy(config)) null else "Timeframes must be ordered strictly: DTF > ETF > CETF."
             )
         }
         if (MtfEngine.isValidHierarchy(config)) {
@@ -429,7 +429,7 @@ class TradingViewModel(
             return
         }
         if (!MtfEngine.isValidHierarchy(cfg)) {
-            _state.update { it.copy(mtfError = "Select DTF > MTF > ETF in descending order.") }
+            _state.update { it.copy(mtfError = "Select DTF > ETF > CETF in descending order.") }
             return
         }
 
@@ -577,7 +577,9 @@ class TradingViewModel(
         viewModelScope.launch {
             _state.update { it.copy(aiRunning = true, aiError = null, aiResults = emptyList()) }
             val results = mutableListOf<AiProviderRunResult>()
-            val gemini = aiOrchestrator.analyzeWithGemini(mtf)
+            val liveQuote = _state.value.quotes[_state.value.selectedSymbol]
+            val newsEvents = _state.value.calendarEvents
+            val gemini = aiOrchestrator.analyzeWithGemini(mtf, quote = liveQuote, calendarEvents = newsEvents)
             results += gemini
 
             if (compareAll) {
@@ -586,7 +588,7 @@ class TradingViewModel(
                 configs.forEach { cfg ->
                     val key = keys[cfg.slot].orEmpty()
                     if (key.isNotBlank()) {
-                        results += aiOrchestrator.analyzeWithTauric(cfg, key, mtf)
+                        results += aiOrchestrator.analyzeWithTauric(cfg, key, mtf, quote = liveQuote, calendarEvents = newsEvents)
                     } else {
                         results += AiProviderRunResult(
                             slot = cfg.slot,
@@ -630,6 +632,8 @@ class TradingViewModel(
                 smcContext = smc,
                 mtfContext = _state.value.mtfResult,
                 history = priorHistory,
+                quote = _state.value.quotes[_state.value.selectedSymbol],
+                calendarEvents = _state.value.calendarEvents,
                 onStreamChunk = { partial ->
                     _state.update { st ->
                         st.copy(chatMessages = st.chatMessages.map {

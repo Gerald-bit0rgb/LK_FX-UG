@@ -16,13 +16,126 @@ import com.example.data.model.TradePlan
 import com.example.data.model.ValidationCheck
 
 /**
- * Multi-Timeframe (MTF) analysis engine combining Direction TF -> Middle TF -> Entry TF.
- * Transparently surfaces conflicts, missing confirmations, and NO TRADE conditions.
+ * Institutional Multi-Timeframe SMC engine enforcing strict top-down alignment:
+ *   Direction TF (DTF) -> Entry TF (ETF) -> Confirmation Entry TF (CETF)
+ * e.g. H4 -> M15 -> M1.
+ *
+ * Core rule:
+ * - Never emit a trade plan when ETF or CETF is printing opposite structure (e.g. LH/LL
+ *   against a bullish HH/HL DTF) unless a confirmed CHOCH/MSS has shifted that timeframe
+ *   back into the DTF direction after the counter-trend break.
  */
 object MtfEngine {
 
     fun isValidHierarchy(config: MtfConfig): Boolean =
         config.directionTf.rank > config.middleTf.rank && config.middleTf.rank > config.entryTf.rank
+
+    private data class TfAlignment(
+        val aligned: Boolean,
+        val opposite: Boolean,
+        val shiftedByChoch: Boolean,
+        val reason: String
+    )
+
+    private fun evaluateTimeframeAlignment(
+        tfCode: String,
+        analysis: SmcAnalysisResult,
+        targetBias: MarketBias,
+        requireChochOrBosEvent: Boolean
+    ): TfAlignment {
+        if (targetBias != MarketBias.BULLISH && targetBias != MarketBias.BEARISH) {
+            return TfAlignment(false, false, false, "$tfCode awaiting directional DTF")
+        }
+        val oppositeBias = if (targetBias == MarketBias.BULLISH) MarketBias.BEARISH else MarketBias.BULLISH
+        val expectedSeq = if (targetBias == MarketBias.BULLISH) "HH/HL" else "LH/LL"
+        val oppositeSeq = if (targetBias == MarketBias.BULLISH) "LH/LL" else "HH/HL"
+
+        val extEvents = analysis.structureEvents.filter { it.tier == StructureTier.EXTERNAL }
+        val relevantEvents = if (requireChochOrBosEvent) analysis.structureEvents else extEvents
+
+        val lastOppositeEvent = relevantEvents.lastOrNull { it.direction == oppositeBias }
+        val lastAlignedChochOrMss = relevantEvents.lastOrNull {
+            it.direction == targetBias &&
+                (it.type == StructureEventType.CHOCH || it.type == StructureEventType.MSS) &&
+                (lastOppositeEvent == null || it.timestampMs >= lastOppositeEvent.timestampMs)
+        }
+        val lastAlignedBos = extEvents.lastOrNull {
+            it.direction == targetBias &&
+                it.type == StructureEventType.BOS &&
+                (lastOppositeEvent == null || it.timestampMs >= lastOppositeEvent.timestampMs)
+        }
+
+        val seqBias = analysis.swingSequenceBias
+        val extBias = analysis.bias
+        val seqText = analysis.swingSequenceSummary
+
+        val swingsOpposite = seqBias == oppositeBias || (extBias == oppositeBias && lastAlignedChochOrMss == null)
+
+        // If this timeframe was printing opposite structure, ONLY a subsequent CHOCH/MSS flips it back
+        if (lastAlignedChochOrMss != null) {
+            val dispNote = if (lastAlignedChochOrMss.hasDisplacement) " with displacement" else ""
+            return TfAlignment(
+                aligned = true,
+                opposite = false,
+                shiftedByChoch = true,
+                reason = "$tfCode printed ${targetBias.label} ${lastAlignedChochOrMss.type.label}$dispNote (swings: $seqText)"
+            )
+        }
+
+        if (swingsOpposite) {
+            val requiredChoch = "${targetBias.label} CHOCH/MSS"
+            return TfAlignment(
+                aligned = false,
+                opposite = true,
+                shiftedByChoch = false,
+                reason = "$tfCode is ${oppositeBias.label} ($oppositeSeq: $seqText) — opposite DTF. Wait for $requiredChoch first."
+            )
+        }
+
+        val swingsAligned = seqBias == targetBias || extBias == targetBias
+        if (requireChochOrBosEvent) {
+            val conf = lastAlignedChochOrMss ?: lastAlignedBos
+            return if (conf != null && swingsAligned) {
+                TfAlignment(
+                    aligned = true,
+                    opposite = false,
+                    shiftedByChoch = conf.type == StructureEventType.CHOCH || conf.type == StructureEventType.MSS,
+                    reason = "$tfCode confirmed ${conf.tier.label} ${conf.direction.label} ${conf.type.label} (${expectedSeq}: $seqText)"
+                )
+            } else {
+                TfAlignment(
+                    aligned = false,
+                    opposite = false,
+                    shiftedByChoch = false,
+                    reason = "Awaiting ${targetBias.label} CHOCH/MSS/BOS matching $expectedSeq on $tfCode (current: $seqText)"
+                )
+            }
+        }
+
+        return if (swingsAligned && lastOppositeEvent == null || (swingsAligned && lastAlignedBos != null)) {
+            TfAlignment(
+                aligned = true,
+                opposite = false,
+                shiftedByChoch = false,
+                reason = "$tfCode aligned ${targetBias.label} ($expectedSeq: $seqText)"
+            )
+        } else if (swingsAligned) {
+            // External swings agree with DTF, yet a recent opposite break occurred without a fresh CHOCH/MSS
+            TfAlignment(
+                aligned = false,
+                opposite = true,
+                shiftedByChoch = false,
+                reason = "$tfCode had a recent ${oppositeBias.label} break without a ${targetBias.label} CHOCH/MSS yet (swings: $seqText)"
+            )
+        } else {
+            TfAlignment(
+                aligned = false,
+                opposite = false,
+                shiftedByChoch = false,
+                reason = "$tfCode is ${extBias.label} (no $expectedSeq alignment yet; swings: $seqText)"
+            )
+        }
+    }
 
     fun analyze(
         symbol: String,
@@ -35,6 +148,20 @@ object MtfEngine {
     ): MtfAnalysisResult {
         val primaryBias = dtf.bias
         val directional = primaryBias == MarketBias.BULLISH || primaryBias == MarketBias.BEARISH
+        val dtfSeqLabel = if (primaryBias == MarketBias.BULLISH) "HH/HL" else if (primaryBias == MarketBias.BEARISH) "LH/LL" else "Ranging"
+
+        val etfAlign = evaluateTimeframeAlignment(
+            tfCode = config.middleTf.code,
+            analysis = mtf,
+            targetBias = primaryBias,
+            requireChochOrBosEvent = false
+        )
+        val cetfAlign = evaluateTimeframeAlignment(
+            tfCode = config.entryTf.code,
+            analysis = etf,
+            targetBias = primaryBias,
+            requireChochOrBosEvent = true
+        )
 
         val roleSummaries = listOf(
             TimeframeRoleSummary(
@@ -43,50 +170,72 @@ object MtfEngine {
                 bias = dtf.bias,
                 alignedWithDirection = directional,
                 keyPoints = buildList {
-                    add("Structure: ${dtf.bias.label}")
+                    add("Structure: ${dtf.bias.label} ($dtfSeqLabel) · Swings: ${dtf.swingSequenceSummary}")
                     dtf.latestBos?.let { add("Latest BOS: ${it.direction.label} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}") }
                     dtf.latestChoch?.let { add("Latest CHOCH: ${it.direction.label} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}") }
                     dtf.premiumDiscount?.let { add("Dealing Range: ${it.zoneLabel} (${it.rangePercent.toInt()}%)") }
                 }
             ),
             TimeframeRoleSummary(
-                roleLabel = "Middle (MTF)",
+                roleLabel = "Entry (ETF)",
                 timeframe = config.middleTf,
                 bias = mtf.bias,
-                alignedWithDirection = directional && mtf.bias == primaryBias,
+                alignedWithDirection = etfAlign.aligned,
                 keyPoints = buildList {
-                    add("Structure: ${mtf.bias.label}" + if (directional && mtf.bias != primaryBias && mtf.bias != MarketBias.RANGING) " (conflicts with DTF)" else "")
+                    add(etfAlign.reason)
                     add("Unmitigated FVGs: ${mtf.unmitigatedFvgs.size} · Active OBs: ${mtf.activeOrderBlocks.size}")
                     mtf.sweeps.lastOrNull()?.let { add("Recent Sweep: ${it.direction.label} (${it.levelLabel})") }
                 }
             ),
             TimeframeRoleSummary(
-                roleLabel = "Entry (ETF)",
+                roleLabel = "Confirm (CETF)",
                 timeframe = config.entryTf,
                 bias = etf.bias,
-                alignedWithDirection = directional && etf.bias == primaryBias,
+                alignedWithDirection = cetfAlign.aligned,
                 keyPoints = buildList {
-                    add("Local Structure: ${etf.bias.label}")
-                    etf.structureEvents.lastOrNull()?.let { add("Last Event: ${it.tier.label} ${it.direction.label} ${it.type.label}") }
+                    add(cetfAlign.reason)
+                    etf.structureEvents.lastOrNull()?.let { add("Last Event: ${it.tier.label} ${it.direction.label} ${it.type.label} @ ${FormatUtils.formatPrice(it.levelPrice, symbol)}") }
                     add("Recent Displacements: ${etf.displacements.takeLast(3).size}")
                 }
             )
         )
 
         val checks = mutableListOf<ValidationCheck>()
-        // 1. Valid TF hierarchy
+        // 1. Valid TF hierarchy: DTF > ETF > CETF
         val hierarchyOk = isValidHierarchy(config)
-        checks += ValidationCheck("Timeframe hierarchy", hierarchyOk, "${config.directionTf.code} > ${config.middleTf.code} > ${config.entryTf.code}", required = true)
-
-        // 2. DTF directional bias
         checks += ValidationCheck(
-            "Direction TF bias",
-            directional,
-            if (directional) "${config.directionTf.code} is ${primaryBias.label}" else "${config.directionTf.code} is ${primaryBias.label} (no forced bias)",
+            "Timeframe hierarchy (DTF > ETF > CETF)",
+            hierarchyOk,
+            "${config.directionTf.code} > ${config.middleTf.code} > ${config.entryTf.code}",
             required = true
         )
 
-        // 3. Premium / Discount alignment
+        // 2. DTF directional bias (HH/HL or LH/LL)
+        checks += ValidationCheck(
+            "DTF swing bias ($dtfSeqLabel)",
+            directional,
+            if (directional) "${config.directionTf.code} is ${primaryBias.label} (${dtf.swingSequenceSummary})"
+            else "${config.directionTf.code} is ${primaryBias.label} — no forced directional bias",
+            required = true
+        )
+
+        // 3. ETF (middleTf) strict alignment OR confirmed CHOCH/MSS into DTF direction
+        checks += ValidationCheck(
+            "ETF alignment (${config.middleTf.code})",
+            etfAlign.aligned,
+            etfAlign.reason,
+            required = true
+        )
+
+        // 4. CETF (entryTf) confirmation — aligned HH/HL or LH/LL or fresh CHOCH/MSS shifting into DTF
+        checks += ValidationCheck(
+            "CETF CHOCH/MSS confirm (${config.entryTf.code})",
+            cetfAlign.aligned,
+            cetfAlign.reason,
+            required = config.requireEtfConfirmation
+        )
+
+        // 5. Premium / Discount alignment
         val pd = dtf.premiumDiscount ?: mtf.premiumDiscount
         val pdAligned = when (primaryBias) {
             MarketBias.BULLISH -> pd != null && pd.rangePercent <= 55.0
@@ -94,39 +243,34 @@ object MtfEngine {
             else -> false
         }
         checks += ValidationCheck(
-            "Premium / Discount alignment",
+            "Premium / Discount zone",
             pdAligned,
             if (pd != null) "Price in ${pd.zoneLabel} (${pd.rangePercent.toInt()}%)" else "No confirmed external range",
             required = config.requirePdAlignment
         )
 
-        // 4. MTF Liquidity sweep
-        val mtfSweepOk = mtf.sweeps.any { it.direction == primaryBias }
+        // 6. ETF Liquidity sweep (bonus institutional confluence)
+        val etfSweepOk = mtf.sweeps.any { it.direction == primaryBias }
         checks += ValidationCheck(
-            "Middle TF liquidity sweep",
-            mtfSweepOk,
-            if (mtfSweepOk) "Matching ${primaryBias.label} sweep detected on ${config.middleTf.code}" else "No ${primaryBias.label.lowercase()} sweep confirmed on ${config.middleTf.code}",
+            "ETF liquidity sweep",
+            etfSweepOk,
+            if (etfSweepOk) "Matching ${primaryBias.label} sweep detected on ${config.middleTf.code}"
+            else "No ${primaryBias.label.lowercase()} sweep confirmed on ${config.middleTf.code}",
             required = config.requireMtfSweep
         )
 
-        // 5. Entry TF confirmation (CHOCH / MSS / BOS aligned with DTF)
-        val etfConf = etf.structureEvents.lastOrNull {
-            it.direction == primaryBias && (it.type == StructureEventType.CHOCH || it.type == StructureEventType.MSS || it.type == StructureEventType.BOS)
-        }
-        checks += ValidationCheck(
-            "Entry TF confirmation",
-            etfConf != null,
-            if (etfConf != null) "${etfConf.tier.label} ${etfConf.direction.label} ${etfConf.type.label} @ ${FormatUtils.formatPrice(etfConf.levelPrice, symbol)}" else "Awaiting aligned CHOCH/MSS/BOS on ${config.entryTf.code}",
-            required = config.requireEtfConfirmation
-        )
-
-        // Trade Plan calculation from REAL chart levels only (with ATR buffer + live spread guard)
-        val plan = if (directional) buildTradePlan(symbol, primaryBias, config, dtf, mtf, etf, quote) else null
+        // Trade Plan calculation from REAL chart levels only when DTF, ETF, and CETF are NOT conflicting
+        val conflictBlocked = etfAlign.opposite || cetfAlign.opposite || !etfAlign.aligned || (config.requireEtfConfirmation && !cetfAlign.aligned)
+        val plan = if (directional && !conflictBlocked) buildTradePlan(symbol, primaryBias, config, dtf, mtf, etf, quote) else null
         val rrOk = plan != null && plan.riskReward >= config.minRiskReward
         checks += ValidationCheck(
             "Minimum R:R (${FormatUtils.formatRatio(config.minRiskReward)})",
             rrOk,
-            if (plan != null) "Calculated ${FormatUtils.formatRatio(plan.riskReward)} from chart levels" else "No valid SL/TP chart structure",
+            when {
+                conflictBlocked -> "Blocked until ETF/CETF align via CHOCH/MSS with ${config.directionTf.code}"
+                plan != null -> "Calculated ${FormatUtils.formatRatio(plan.riskReward)} from chart levels"
+                else -> "No valid SL/TP chart structure"
+            },
             required = true
         )
 
@@ -141,8 +285,11 @@ object MtfEngine {
         val status = when {
             !directional || !hierarchyOk -> SetupStatus.NO_TRADE
             invalidated -> SetupStatus.INVALIDATED
+            etfAlign.opposite || cetfAlign.opposite -> SetupStatus.WAITING
+            !etfAlign.aligned -> SetupStatus.WAITING
+            config.requireEtfConfirmation && !cetfAlign.aligned -> SetupStatus.WAITING
             requiredFailed.isEmpty() && plan != null -> SetupStatus.CONFIRMED
-            requiredFailed.size <= 2 -> SetupStatus.DEVELOPING
+            plan != null && requiredFailed.size <= 2 -> SetupStatus.DEVELOPING
             else -> SetupStatus.WAITING
         }
 
@@ -153,8 +300,8 @@ object MtfEngine {
         val bearTarget = (dtf.lastConfirmedSwingLow?.price ?: mtf.lastConfirmedSwingLow?.price)
             ?.let { FormatUtils.formatPrice(it, symbol) } ?: "nearest external low"
 
-        val bullScenario = "Bullish continuation requires holding above protected ${config.entryTf.code} low, reclaiming discount liquidity, and targeting BSL at $bullTarget."
-        val bearScenario = "Bearish scenario activates if price rejects premium supply/OB, breaks internal support with displacement, and targets SSL at $bearTarget."
+        val bullScenario = "Bullish entry requires DTF (${config.directionTf.code}) HH/HL, ETF (${config.middleTf.code}) bullish or printing bullish CHOCH, and CETF (${config.entryTf.code}) bullish CHOCH/MSS holding protected low to target BSL at $bullTarget."
+        val bearScenario = "Bearish entry requires DTF (${config.directionTf.code}) LH/LL, ETF (${config.middleTf.code}) bearish or printing bearish CHOCH, and CETF (${config.entryTf.code}) bearish CHOCH/MSS from premium supply/OB to target SSL at $bearTarget."
 
         return MtfAnalysisResult(
             symbol = symbol,

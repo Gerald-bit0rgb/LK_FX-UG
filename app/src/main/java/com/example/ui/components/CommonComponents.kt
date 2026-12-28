@@ -770,17 +770,17 @@ fun SignalTimeframeSelectorCard(
             SignalTfDropdown("Direction (DTF)", config.directionTf, Modifier.weight(1f)) {
                 onUpdate(config.copy(directionTf = it))
             }
-            SignalTfDropdown("Setup (MTF)", config.middleTf, Modifier.weight(1f)) {
+            SignalTfDropdown("Entry (ETF)", config.middleTf, Modifier.weight(1f)) {
                 onUpdate(config.copy(middleTf = it))
             }
-            SignalTfDropdown("Entry (ETF)", config.entryTf, Modifier.weight(1f)) {
+            SignalTfDropdown("Confirm (CETF)", config.entryTf, Modifier.weight(1f)) {
                 onUpdate(config.copy(entryTf = it))
             }
         }
         if (!valid) {
             Spacer(Modifier.height(6.dp))
             Text(
-                "Hierarchy must be strictly decreasing: DTF > MTF > ETF (e.g. H4 → M15 → M1).",
+                "Hierarchy must be strictly decreasing: DTF > ETF > CETF (e.g. H4 → M15 → M1).",
                 style = MaterialTheme.typography.bodySmall,
                 color = BearishRed
             )

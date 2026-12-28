@@ -221,6 +221,36 @@ data class SmcAnalysisResult(
     val activeOrderBlocks: List<OrderBlock> get() = orderBlocks.filter { it.mitigation != MitigationStatus.MITIGATED }
     val activeRejectionBlocks: List<RejectionBlock> get() = rejectionBlocks.filter { it.mitigation != MitigationStatus.MITIGATED }
     val activeBreakerBlocks: List<BreakerBlock> get() = breakerBlocks.filter { it.mitigation != MitigationStatus.MITIGATED }
+
+    /**
+     * Most recent confirmed external swings with HH/HL/LH/LL labels, oldest to newest.
+     */
+    val recentLabeledSwings: List<SwingPoint>
+        get() = externalSwings.filter { it.confirmed && it.label != null }.takeLast(4)
+
+    /**
+     * Human-readable swing sequence string, e.g. "HL → HH → HL → HH" or "LH → LL".
+     */
+    val swingSequenceSummary: String
+        get() = if (recentLabeledSwings.isEmpty()) "No confirmed HH/HL/LH/LL sequence"
+        else recentLabeledSwings.joinToString(" → ") { it.label!!.short }
+
+    /**
+     * Bias strictly derived from the latest confirmed external swing high & low labels:
+     * HH + HL => BULLISH, LH + LL => BEARISH, otherwise RANGING/UNCLEAR.
+     */
+    val swingSequenceBias: MarketBias
+        get() {
+            val lastHigh = externalSwings.lastOrNull { it.confirmed && it.type == SwingType.HIGH && it.label != null }?.label
+            val lastLow = externalSwings.lastOrNull { it.confirmed && it.type == SwingType.LOW && it.label != null }?.label
+            return when {
+                lastHigh == StructureLabel.HH && lastLow == StructureLabel.HL -> MarketBias.BULLISH
+                lastHigh == StructureLabel.LH && lastLow == StructureLabel.LL -> MarketBias.BEARISH
+                lastHigh == StructureLabel.HH && lastLow == StructureLabel.LL -> MarketBias.RANGING
+                lastHigh == StructureLabel.LH && lastLow == StructureLabel.HL -> MarketBias.RANGING
+                else -> MarketBias.UNCLEAR
+            }
+        }
 }
 
 data class SessionLevelSet(

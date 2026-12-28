@@ -269,7 +269,7 @@ fun ScannerSignalsScreen(
             Spacer(Modifier.height(4.dp))
             SectionHeader(
                 title = "Market Scanner & Signals",
-                subtitle = "Live Binance, Deriv & FX scanned with ${state.mtfConfig.directionTf.code}→${state.mtfConfig.middleTf.code}→${state.mtfConfig.entryTf.code}"
+                subtitle = "DTF→ETF→CETF (${state.mtfConfig.directionTf.code}→${state.mtfConfig.middleTf.code}→${state.mtfConfig.entryTf.code}) · strict HH/HL & CHOCH alignment"
             )
             Spacer(Modifier.height(10.dp))
             com.example.ui.components.SignalTimeframeSelectorCard(

@@ -265,10 +265,10 @@ class LkFxEngineTest {
     @Test
     fun `mtf engine generates ordered entry SL TP1 and TP2 signal levels`() {
         val bullCandles = buildBullishSeries()
-        // Pull back the final close into the bullish FVG/OB discount zone so entryMid < dtf swing high (106.0)
+        // Pull back into discount zone while holding above protected HL (105.5) so bullish HH/HL stays intact
         val pullbackBull = bullCandles.dropLast(2) + listOf(
-            makeCandle(20, 108.5, 109.0, 103.5, 104.0),
-            makeCandle(21, 104.0, 104.5, 102.0, 103.0)
+            makeCandle(20, 108.5, 109.0, 106.0, 106.5),
+            makeCandle(21, 106.5, 107.2, 105.8, 106.8)
         )
         val smcCfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1, minFvgPct = 0.01)
         val dtfBull = SmcEngine.analyze("BTCUSDT", "H4", bullCandles, smcCfg)
@@ -292,8 +292,8 @@ class LkFxEngineTest {
 
         val bearCandles = buildBearishSeries()
         val pullbackBear = bearCandles.dropLast(2) + listOf(
-            makeCandle(20, 111.5, 116.5, 111.0, 116.0),
-            makeCandle(21, 116.0, 118.0, 115.5, 117.0)
+            makeCandle(20, 111.5, 114.0, 111.0, 113.5),
+            makeCandle(21, 113.5, 114.2, 112.8, 113.2)
         )
         val dtfBear = SmcEngine.analyze("ETHUSDT", "H4", bearCandles, smcCfg)
         val etfBear = SmcEngine.analyze("ETHUSDT", "M15", pullbackBear, smcCfg)
@@ -613,5 +613,83 @@ class LkFxEngineTest {
         val slQuote = mapOf("EURUSD" to MarketQuote("EURUSD", price = 1.0790, providerName = "Deriv", feedStatus = FeedStatus.LIVE))
         val slRes = TradeLifecycleEngine.evaluateOpenTrade(trade, slQuote)
         assertEquals("SL HIT", slRes.milestoneLabel)
+    }
+
+    @Test
+    fun `mtf engine blocks trade plan when ETF or CETF is opposite DTF without CHOCH`() {
+        val smcCfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1, minFvgPct = 0.01)
+        val dtfBull = SmcEngine.analyze("EURUSD", "H4", buildBullishSeries(), smcCfg)
+        val bearSeries = SmcEngine.analyze("EURUSD", "M15", buildBearishSeries(), smcCfg)
+        val bullCtf = SmcEngine.analyze("EURUSD", "M1", buildBullishSeries(), smcCfg)
+
+        // DTF Bullish (HH/HL) + ETF Bearish (LH/LL) -> MUST block signal and demand Bullish CHOCH/MSS
+        val etfConflict = MtfEngine.analyze(
+            "EURUSD",
+            MtfConfig(Timeframe.H4, Timeframe.M15, Timeframe.M1, requirePdAlignment = false, requireEtfConfirmation = true),
+            dtfBull,
+            bearSeries,
+            bullCtf
+        )
+        assertEquals(SetupStatus.WAITING, etfConflict.status)
+        assertNull("Must not emit a signal when ETF is opposite DTF", etfConflict.tradePlan)
+        assertTrue(etfConflict.missingConditions.any { it.contains("CHOCH", ignoreCase = true) })
+
+        // DTF Bullish (HH/HL) + ETF Bullish (HH/HL) + CETF Bearish (LH/LL) -> MUST block signal
+        val cetfConflict = MtfEngine.analyze(
+            "EURUSD",
+            MtfConfig(Timeframe.H4, Timeframe.M15, Timeframe.M1, requirePdAlignment = false, requireEtfConfirmation = true),
+            dtfBull,
+            bullCtf,
+            bearSeries
+        )
+        assertEquals(SetupStatus.WAITING, cetfConflict.status)
+        assertNull("Must not emit a signal when CETF is opposite DTF", cetfConflict.tradePlan)
+        assertTrue(cetfConflict.missingConditions.any { it.contains("CHOCH", ignoreCase = true) })
+    }
+
+    @Test
+    fun `ai orchestrator guardrail blocks premature LONG or SHORT calls when ETF conflicts with DTF`() {
+        val smcCfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1, minFvgPct = 0.01)
+        val dtfBull = SmcEngine.analyze("EURUSD", "H4", buildBullishSeries(), smcCfg)
+        val etfBear = SmcEngine.analyze("EURUSD", "M15", buildBearishSeries(), smcCfg)
+        val cetfBull = SmcEngine.analyze("EURUSD", "M1", buildBullishSeries(), smcCfg)
+        val conflictMtf = MtfEngine.analyze(
+            "EURUSD",
+            MtfConfig(Timeframe.H4, Timeframe.M15, Timeframe.M1, requirePdAlignment = false, requireEtfConfirmation = true),
+            dtfBull,
+            etfBear,
+            cetfBull
+        )
+        val rawAiJson = """
+            {
+              "marketDirection": "BULLISH",
+              "htfContext": "H4 HH/HL bullish",
+              "mtfContext": "M15 LH/LL pullback",
+              "etfContext": "M1 bullish",
+              "keyLiquidity": "BSL above",
+              "relevantPois": "OB",
+              "tradeDirection": "LONG",
+              "entryRegion": "1.0800",
+              "stopLoss": "1.0750",
+              "takeProfit1": "1.0900",
+              "takeProfit2": "1.0950",
+              "takeProfit": "1.0950",
+              "riskReward": "3.0R",
+              "supportingEvidence": ["H4 bullish"],
+              "conflictingEvidence": ["M15 bearish"],
+              "missingConfirmations": [],
+              "invalidatingConditions": ["Close below 1.0750"],
+              "confidenceAssessment": "High",
+              "explanation": "Trying to enter early."
+            }
+        """.trimIndent()
+        val report = com.example.data.ai.AiOrchestrator().parseReportJson(rawAiJson, "Test", "model", 50L, conflictMtf)
+        assertEquals("WAIT", report.tradeDirection)
+        assertEquals("N/A", report.entryRegion)
+        assertEquals("N/A", report.stopLoss)
+        assertEquals("N/A", report.takeProfit1)
+        assertEquals("N/A", report.takeProfit2)
+        assertTrue(report.disagreesWithEngine)
+        assertTrue(report.missingConfirmations.isNotEmpty())
     }
 }

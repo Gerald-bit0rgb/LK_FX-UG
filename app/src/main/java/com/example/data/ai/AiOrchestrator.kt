@@ -6,8 +6,13 @@ import com.example.data.model.AiAnalysisReport
 import com.example.data.model.AiProviderConfig
 import com.example.data.model.AiProviderRunResult
 import com.example.data.model.AiProviderSlot
+import com.example.data.model.MarketQuote
 import com.example.data.model.MtfAnalysisResult
+import com.example.data.model.SetupStatus
 import com.example.data.model.SmcAnalysisResult
+import com.example.data.network.EconomicEvent
+import com.example.domain.engine.SessionEngine
+import com.example.domain.engine.TradeLifecycleEngine
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -53,12 +58,20 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 )
 
 private const val SYSTEM_TRADING_RULES = """
-You are the LK_FX institutional SMC/ICT analysis interpreter.
-The deterministic technical engine is the source of truth for candle prices, swing levels, BOS, CHOCH, MSS, FVGs, Order Blocks, and liquidity sweeps.
-Never invent prices, candles, economic news, or unprovided market data.
-Never promise profits or describe setups as guaranteed outcomes.
-Always compare bullish and bearish evidence, identify missing confirmations, and clearly state invalidation levels.
-If the deterministic engine says NO_TRADE or RANGING, explain why patience is warranted.
+You are an institutional Smart Money Concepts (SMC) & ICT trader with 10+ years of live market experience inside LK_FX.
+The deterministic technical engine is the single source of truth for candle prices, swing levels (HH/HL/LH/LL), BOS, CHOCH, MSS, FVGs, Order Blocks, dealing ranges, and liquidity sweeps.
+Never invent prices, candles, economic news, or unprovided market data. Never promise profits.
+
+MANDATORY TOP-DOWN ORDER — DTF -> ETF -> CETF (e.g., H4 -> M15 -> M1):
+1. DTF (Direction Time Frame): Sets the directional bias. Bullish = HH & HL. Bearish = LH & LL. Ranging/Unclear = NO_TRADE.
+2. ETF (Entry Time Frame): Identifies the pullback, liquidity sweep, and POI (OB/FVG). MUST align with DTF structure.
+3. CETF (Confirmation Entry Time Frame): Confirms the trigger via CHOCH/MSS/BOS in the DTF direction.
+
+STRICT ALIGNMENT RULE (ZERO EXCEPTIONS):
+- If DTF is Bullish (HH/HL) and ETF or CETF is currently Bearish (LH/LL), you MUST NOT issue a LONG or SHORT signal. The lower timeframe MUST FIRST print a confirmed Bullish CHOCH/MSS shifting back in line with DTF.
+- If DTF is Bearish (LH/LL) and ETF or CETF is currently Bullish (HH/HL), you MUST NOT issue a LONG or SHORT signal. The lower timeframe MUST FIRST print a confirmed Bearish CHOCH/MSS shifting back in line with DTF.
+- Never enter counter-trend into a pullback leg. When DTF, ETF, and CETF conflict, set tradeDirection to "WAIT" or "NO_TRADE", set entryRegion/stopLoss/takeProfit1/takeProfit2/takeProfit/riskReward to "N/A", and clearly explain what exact CHOCH/MSS is required before entry.
+- Think like an institutional desk trader: factor in Premium vs Discount (buy in Discount <50%, sell in Premium >50%), active ICT killzones/sessions, high-impact news countdowns, live spread vs stop distance, ATR volatility, displacement strength, protected swing invalidation, and resting BSL/SSL liquidity draws.
 """
 
 /**
@@ -76,9 +89,9 @@ class AiOrchestrator {
     private val analysisSchema = Schema.obj(
         properties = mapOf(
             "marketDirection" to Schema.enumeration(listOf("BULLISH", "BEARISH", "RANGING", "NO_TRADE"), "Interpreted market direction"),
-            "htfContext" to Schema.string("Higher-timeframe structure interpretation"),
-            "mtfContext" to Schema.string("Middle-timeframe liquidity and POI interpretation"),
-            "etfContext" to Schema.string("Entry-timeframe confirmation assessment"),
+            "htfContext" to Schema.string("DTF (Direction TF) swing structure (HH/HL or LH/LL), BOS/CHOCH, and Premium/Discount range"),
+            "mtfContext" to Schema.string("ETF (Entry TF) alignment vs DTF, pullback/CHOCH state, sweeps, and POI zones"),
+            "etfContext" to Schema.string("CETF (Confirmation Entry TF) trigger assessment — whether aligned CHOCH/MSS/BOS has occurred"),
             "keyLiquidity" to Schema.string("Important BSL/SSL and sweeps referenced in engine data"),
             "relevantPois" to Schema.string("Relevant FVGs and Order Blocks from engine data"),
             "tradeDirection" to Schema.enumeration(listOf("LONG", "SHORT", "WAIT", "NO_TRADE"), "Suggested directional stance"),
@@ -177,9 +190,13 @@ class AiOrchestrator {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, "gemini-3.5-flash-lite") }
     }
 
-    suspend fun analyzeWithGemini(mtf: MtfAnalysisResult): AiProviderRunResult {
+    suspend fun analyzeWithGemini(
+        mtf: MtfAnalysisResult,
+        quote: MarketQuote? = null,
+        calendarEvents: List<EconomicEvent> = emptyList()
+    ): AiProviderRunResult {
         val start = System.currentTimeMillis()
-        val prompt = buildEvidencePrompt(mtf)
+        val prompt = buildEvidencePrompt(mtf, quote, calendarEvents)
         return try {
             val (jsonStr, usedModel) = runWithFallback(primaryAnalysisModel, fallbackAnalysisModel) { model, name ->
                 val buffer = StringBuilder()
@@ -192,7 +209,7 @@ class AiOrchestrator {
                 return AiProviderRunResult(AiProviderSlot.GEMINI, false, error = "Gemini returned an empty response.", latencyMs = System.currentTimeMillis() - start)
             }
             val latency = System.currentTimeMillis() - start
-            val report = parseReportJson(jsonStr, "Google Gemini", usedModel, latency, mtf.directionAnalysis.bias.name)
+            val report = parseReportJson(jsonStr, "Google Gemini", usedModel, latency, mtf)
             AiProviderRunResult(AiProviderSlot.GEMINI, true, report = report, latencyMs = latency)
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Gemini analysis timed out", e)
@@ -208,7 +225,9 @@ class AiOrchestrator {
     suspend fun analyzeWithTauric(
         config: AiProviderConfig,
         sessionApiKey: String,
-        mtf: MtfAnalysisResult
+        mtf: MtfAnalysisResult,
+        quote: MarketQuote? = null,
+        calendarEvents: List<EconomicEvent> = emptyList()
     ): AiProviderRunResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         if (config.baseUrl.isBlank() || (!config.baseUrl.startsWith("https://") && !config.baseUrl.startsWith("http://")) || config.modelId.isBlank() || sessionApiKey.isBlank()) {
@@ -222,10 +241,10 @@ class AiOrchestrator {
             val endpoint = config.baseUrl.trimEnd('/') + "/chat/completions"
             val reqJson = JSONObject().apply {
                 put("model", config.modelId)
-                put("temperature", 0.2)
+                put("temperature", 0.15)
                 put("messages", JSONArray().apply {
                     put(JSONObject().put("role", "system").put("content", SYSTEM_TRADING_RULES + " Respond with valid JSON containing keys: marketDirection, htfContext, mtfContext, etfContext, keyLiquidity, relevantPois, tradeDirection, entryRegion, stopLoss, takeProfit1, takeProfit2, takeProfit, riskReward, supportingEvidence, conflictingEvidence, missingConfirmations, invalidatingConditions, confidenceAssessment, explanation."))
-                    put(JSONObject().put("role", "user").put("content", buildEvidencePrompt(mtf)))
+                    put(JSONObject().put("role", "user").put("content", buildEvidencePrompt(mtf, quote, calendarEvents)))
                 })
             }
             val request = Request.Builder()
@@ -241,7 +260,7 @@ class AiOrchestrator {
                 }
                 val root = JSONObject(resp.body?.string().orEmpty())
                 val contentText = root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-                val report = parseReportJson(contentText, config.slot.displayName, config.modelId, latency, mtf.directionAnalysis.bias.name)
+                val report = parseReportJson(contentText, config.slot.displayName, config.modelId, latency, mtf)
                 AiProviderRunResult(config.slot, true, report = report, latencyMs = latency)
             }
         } catch (e: CancellationException) {
@@ -257,21 +276,46 @@ class AiOrchestrator {
         smcContext: SmcAnalysisResult,
         mtfContext: MtfAnalysisResult?,
         history: List<Pair<Boolean, String>>,
+        quote: MarketQuote? = null,
+        calendarEvents: List<EconomicEvent> = emptyList(),
         onStreamChunk: (String) -> Unit
     ): Result<String> {
         return try {
+            val s = smcContext.symbol
+            val nowMs = System.currentTimeMillis()
+            val activeSessions = SessionEngine.evaluateSessions(nowMs).filter { it.active }.joinToString(", ") { it.name }.ifBlank { "Off-hours" }
+            val activeKz = SessionEngine.evaluateKillzones(nowMs).filter { it.active }.joinToString(", ") { it.name }.ifBlank { "None" }
+            val newsWarn = TradeLifecycleEngine.findUpcomingNewsWarning(s, calendarEvents, nowMs)
             val ctxHeader = buildString {
-                appendLine("Current Chart Context:")
-                appendLine("Symbol: ${smcContext.symbol} | Timeframe: ${smcContext.timeframe} | Price: ${FormatUtils.formatPrice(smcContext.currentPrice, smcContext.symbol)}")
-                appendLine("Bias: ${smcContext.bias.label} | Consolidation: ${smcContext.consolidation}")
+                appendLine("Current Chart Context (respond like a 10-year institutional SMC/ICT trader):")
+                appendLine("Symbol: $s | Timeframe: ${smcContext.timeframe} | Price: ${FormatUtils.formatPrice(smcContext.currentPrice, s)} | ATR: ${FormatUtils.formatPrice(smcContext.atrValue, s)}")
+                appendLine("Bias: ${smcContext.bias.label} | Swing Bias: ${smcContext.swingSequenceBias.label} | Swings: ${smcContext.swingSequenceSummary} | Consolidation: ${smcContext.consolidation}")
+                appendLine("Session: $activeSessions | Killzone: $activeKz | FX Weekend Closed: ${SessionEngine.isFxWeekendClosed(nowMs)}")
+                if (newsWarn != null) appendLine("News Risk: $newsWarn")
+                quote?.spread?.takeIf { it > 0.0 }?.let { appendLine("Live Spread: ${FormatUtils.formatPrice(it, s)}") }
                 appendLine("Summary: ${smcContext.summaryExplanation}")
                 smcContext.latestBos?.let { appendLine("Latest BOS: ${it.explanation}") }
                 smcContext.latestChoch?.let { appendLine("Latest CHOCH: ${it.explanation}") }
                 smcContext.premiumDiscount?.let {
-                    appendLine("P/D Range: High ${FormatUtils.formatPrice(it.swingHigh, smcContext.symbol)}, Low ${FormatUtils.formatPrice(it.swingLow, smcContext.symbol)}, EQ ${FormatUtils.formatPrice(it.equilibrium, smcContext.symbol)}, Zone ${it.zoneLabel} (${it.rangePercent.toInt()}%)")
+                    appendLine("P/D Range: High ${FormatUtils.formatPrice(it.swingHigh, s)}, Low ${FormatUtils.formatPrice(it.swingLow, s)}, EQ ${FormatUtils.formatPrice(it.equilibrium, s)}, Zone ${it.zoneLabel} (${it.rangePercent.toInt()}%)")
+                }
+                smcContext.liquidityLevels.filter { !it.swept }.takeLast(4).forEach {
+                    appendLine("Liquidity Pool: ${it.side.label} ${it.label} @ ${FormatUtils.formatPrice(it.price, s)}")
+                }
+                smcContext.activeOrderBlocks.takeLast(2).forEach {
+                    appendLine("Active OB: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)} (${it.relatedBreakLabel})")
+                }
+                smcContext.unmitigatedFvgs.takeLast(2).forEach {
+                    appendLine("Unmitigated FVG: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)}")
                 }
                 if (mtfContext != null) {
-                    appendLine("MTF Status: ${mtfContext.status.label} (${mtfContext.config.directionTf.code}->${mtfContext.config.middleTf.code}->${mtfContext.config.entryTf.code})")
+                    appendLine("DTF->ETF->CETF Status: ${mtfContext.status.label} (${mtfContext.config.directionTf.code}->${mtfContext.config.middleTf.code}->${mtfContext.config.entryTf.code})")
+                    mtfContext.roleSummaries.forEach { rs ->
+                        appendLine("  ${rs.roleLabel} [${rs.timeframe.code}]: aligned=${rs.alignedWithDirection}, ${rs.keyPoints.firstOrNull().orEmpty()}")
+                    }
+                    mtfContext.tradePlan?.let {
+                        appendLine("Active Plan: ${it.direction.label} Entry ${FormatUtils.formatPrice(it.entryMid, s)}, SL ${FormatUtils.formatPrice(it.stopLoss, s)}, TP1 ${FormatUtils.formatPrice(it.takeProfit1, s)}, TP2 ${FormatUtils.formatPrice(it.takeProfit2, s)}")
+                    } ?: appendLine("Active Plan: NONE (awaiting full DTF->ETF->CETF alignment & CHOCH/MSS confirmation)")
                     if (mtfContext.missingConditions.isNotEmpty()) {
                         appendLine("Missing: ${mtfContext.missingConditions.joinToString("; ")}")
                     }
@@ -306,52 +350,146 @@ class AiOrchestrator {
         }
     }
 
-    private fun buildEvidencePrompt(mtf: MtfAnalysisResult): String = buildString {
+    private fun buildEvidencePrompt(
+        mtf: MtfAnalysisResult,
+        quote: MarketQuote? = null,
+        calendarEvents: List<EconomicEvent> = emptyList()
+    ): String = buildString {
         val s = mtf.symbol
-        appendLine("Analyze this deterministic SMC/ICT multi-timeframe market snapshot for $s:")
-        appendLine("Timeframes: DTF=${mtf.config.directionTf.code}, MTF=${mtf.config.middleTf.code}, ETF=${mtf.config.entryTf.code}")
-        appendLine("Current Price: ${FormatUtils.formatPrice(mtf.entryAnalysis.currentPrice, s)}")
-        appendLine("Engine Setup Status: ${mtf.status.label}")
+        val nowMs = System.currentTimeMillis()
+        fun formatSwings(a: SmcAnalysisResult): String =
+            if (a.recentLabeledSwings.isEmpty()) "none"
+            else a.recentLabeledSwings.joinToString(" -> ") { "${it.label!!.short}(${FormatUtils.formatPrice(it.price, s)})" }
+
+        val activeSessions = SessionEngine.evaluateSessions(nowMs).filter { it.active }.joinToString(", ") { it.name }.ifBlank { "Off-hours" }
+        val activeKz = SessionEngine.evaluateKillzones(nowMs).filter { it.active }.joinToString(", ") { it.name }.ifBlank { "None" }
+        val newsWarn = TradeLifecycleEngine.findUpcomingNewsWarning(s, calendarEvents, nowMs)
+
+        appendLine("Analyze this deterministic SMC/ICT top-down snapshot for $s as a 10-year institutional trader:")
+        appendLine("Order Timeframe Hierarchy (DTF -> ETF -> CETF): DTF=${mtf.config.directionTf.code}, ETF=${mtf.config.middleTf.code}, CETF=${mtf.config.entryTf.code}")
+        appendLine("Current Price: ${FormatUtils.formatPrice(mtf.entryAnalysis.currentPrice, s)} | Active Sessions: $activeSessions | Killzone: $activeKz | FX Weekend Closed: ${SessionEngine.isFxWeekendClosed(nowMs)}")
+        if (quote?.spread != null && quote.spread > 0.0) {
+            appendLine("Live Spread: ${FormatUtils.formatPrice(quote.spread, s)} | Feed: ${quote.providerName} (${quote.feedStatus.name})")
+        }
+        if (newsWarn != null) {
+            appendLine("HIGH-IMPACT NEWS RISK: $newsWarn")
+        }
+        appendLine("Deterministic Engine Verdict: ${mtf.status.label}")
         appendLine()
-        appendLine("DTF (${mtf.config.directionTf.code}): ${mtf.directionAnalysis.summaryExplanation}")
-        mtf.directionAnalysis.structureEvents.takeLast(3).forEach { appendLine("  - ${it.explanation}") }
-        appendLine("MTF (${mtf.config.middleTf.code}): ${mtf.middleAnalysis.summaryExplanation}")
-        mtf.middleAnalysis.sweeps.takeLast(2).forEach { appendLine("  - ${it.explanation}") }
-        appendLine("ETF (${mtf.config.entryTf.code}): ${mtf.entryAnalysis.summaryExplanation}")
-        mtf.entryAnalysis.structureEvents.takeLast(3).forEach { appendLine("  - ${it.explanation}") }
-        mtf.tradePlan?.let {
+
+        val dtfRole = mtf.roleSummaries.getOrNull(0)
+        val etfRole = mtf.roleSummaries.getOrNull(1)
+        val cetfRole = mtf.roleSummaries.getOrNull(2)
+
+        appendLine("=== DTF (${mtf.config.directionTf.code} — Direction TF) ===")
+        appendLine("Bias: ${mtf.directionAnalysis.bias.label} | Swing Bias: ${mtf.directionAnalysis.swingSequenceBias.label} | Swings: ${formatSwings(mtf.directionAnalysis)} | ATR: ${FormatUtils.formatPrice(mtf.directionAnalysis.atrValue, s)}")
+        mtf.directionAnalysis.premiumDiscount?.let {
+            appendLine("Dealing Range: High ${FormatUtils.formatPrice(it.swingHigh, s)} / Low ${FormatUtils.formatPrice(it.swingLow, s)} / EQ ${FormatUtils.formatPrice(it.equilibrium, s)} | Price in ${it.zoneLabel} (${it.rangePercent.toInt()}%)")
+        }
+        mtf.directionAnalysis.liquidityLevels.filter { !it.swept }.takeLast(4).forEach {
+            appendLine("  - Unswept Liquidity: ${it.side.label} ${it.label} @ ${FormatUtils.formatPrice(it.price, s)}")
+        }
+        mtf.directionAnalysis.structureEvents.takeLast(4).forEach { appendLine("  - ${it.explanation}") }
+        appendLine()
+
+        appendLine("=== ETF (${mtf.config.middleTf.code} — Entry TF) | Aligned with DTF: ${etfRole?.alignedWithDirection == true} ===")
+        appendLine("Bias: ${mtf.middleAnalysis.bias.label} | Swing Bias: ${mtf.middleAnalysis.swingSequenceBias.label} | Swings: ${formatSwings(mtf.middleAnalysis)} | Displacements: ${mtf.middleAnalysis.displacements.takeLast(3).size}")
+        etfRole?.keyPoints?.firstOrNull()?.let { appendLine("Alignment Note: $it") }
+        mtf.middleAnalysis.structureEvents.takeLast(4).forEach { appendLine("  - ${it.explanation}") }
+        mtf.middleAnalysis.sweeps.takeLast(3).forEach { appendLine("  - Sweep: ${it.explanation}") }
+        mtf.middleAnalysis.activeOrderBlocks.takeLast(2).forEach {
+            appendLine("  - Active OB: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)} (${it.relatedBreakLabel})")
+        }
+        mtf.middleAnalysis.unmitigatedFvgs.takeLast(2).forEach {
+            appendLine("  - Unmitigated FVG: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)}")
+        }
+        mtf.middleAnalysis.activeBreakerBlocks.takeLast(1).forEach {
+            appendLine("  - Active Breaker: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)}")
+        }
+        mtf.middleAnalysis.activeRejectionBlocks.takeLast(1).forEach {
+            appendLine("  - Active Rejection Block: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)}")
+        }
+        appendLine()
+
+        appendLine("=== CETF (${mtf.config.entryTf.code} — Confirmation Entry TF) | Aligned with DTF: ${cetfRole?.alignedWithDirection == true} ===")
+        appendLine("Bias: ${mtf.entryAnalysis.bias.label} | Swing Bias: ${mtf.entryAnalysis.swingSequenceBias.label} | Swings: ${formatSwings(mtf.entryAnalysis)} | ATR: ${FormatUtils.formatPrice(mtf.entryAnalysis.atrValue, s)} | Displacements: ${mtf.entryAnalysis.displacements.takeLast(3).size}")
+        cetfRole?.keyPoints?.firstOrNull()?.let { appendLine("Alignment Note: $it") }
+        mtf.entryAnalysis.structureEvents.takeLast(4).forEach { appendLine("  - ${it.explanation}") }
+        mtf.entryAnalysis.sweeps.takeLast(2).forEach { appendLine("  - Sweep: ${it.explanation}") }
+        appendLine()
+
+        appendLine("=== Checklist ===")
+        mtf.validationChecks.forEach {
+            appendLine("[${if (it.passed) "PASS" else if (it.required) "FAIL" else "OPT"}] ${it.title}: ${it.detail}")
+        }
+
+        val plan = mtf.tradePlan
+        if (plan != null && (mtf.status == SetupStatus.CONFIRMED || mtf.status == SetupStatus.DEVELOPING)) {
             appendLine()
-            appendLine("Chart-grounded Trade Plan: ${it.direction.label} Entry ${FormatUtils.formatPrice(it.entryZoneLow, s)}–${FormatUtils.formatPrice(it.entryZoneHigh, s)} (mid ${FormatUtils.formatPrice(it.entryMid, s)}), SL ${FormatUtils.formatPrice(it.stopLoss, s)}, TP1 ${FormatUtils.formatPrice(it.takeProfit1, s)} (${FormatUtils.formatRatio(it.riskRewardTp1)}), TP2 ${FormatUtils.formatPrice(it.takeProfit2, s)} (${FormatUtils.formatRatio(it.riskRewardTp2)})")
+            appendLine("Engine Trade Plan: ${plan.direction.label} Entry ${FormatUtils.formatPrice(plan.entryZoneLow, s)}–${FormatUtils.formatPrice(plan.entryZoneHigh, s)} (mid ${FormatUtils.formatPrice(plan.entryMid, s)}), SL ${FormatUtils.formatPrice(plan.stopLoss, s)}, TP1 ${FormatUtils.formatPrice(plan.takeProfit1, s)} (${FormatUtils.formatRatio(plan.riskRewardTp1)}), TP2 ${FormatUtils.formatPrice(plan.takeProfit2, s)} (${FormatUtils.formatRatio(plan.riskRewardTp2)})")
+            plan.spreadWarning?.let { appendLine("Spread Warning: $it") }
+        } else {
+            appendLine()
+            appendLine("NO ACTIVE TRADE PLAN — ETF/CETF conflict or missing CHOCH confirmation. Output tradeDirection=WAIT or NO_TRADE and N/A for entry/SL/TP.")
         }
         if (mtf.missingConditions.isNotEmpty()) {
             appendLine("Missing Required Conditions: ${mtf.missingConditions.joinToString("; ")}")
         }
     }
 
-    private fun parseReportJson(
+    internal fun parseReportJson(
         jsonString: String,
         providerName: String,
         modelName: String,
         latencyMs: Long,
-        engineBias: String
+        mtf: MtfAnalysisResult
     ): AiAnalysisReport {
         val json = JSONObject(jsonString)
         fun arrList(key: String): List<String> {
             val a = json.optJSONArray(key) ?: return emptyList()
             return (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }
         }
+        val engineBias = mtf.directionAnalysis.bias.name
         val aiDir = json.optString("marketDirection", "RANGING").uppercase()
-        val disagrees = (engineBias == "BULLISH" && aiDir == "BEARISH") ||
+        val rawTradeDir = json.optString("tradeDirection", "NO_TRADE").uppercase()
+        val engineHasActivePlan = mtf.tradePlan != null &&
+            (mtf.status == SetupStatus.CONFIRMED || mtf.status == SetupStatus.DEVELOPING)
+
+        // Hard institutional guardrail: NEVER allow a counter-trend or premature LONG/SHORT report
+        val blockedPrematureCall = !engineHasActivePlan && (rawTradeDir == "LONG" || rawTradeDir == "SHORT")
+        val oppositeToEngine = (engineBias == "BULLISH" && rawTradeDir == "SHORT") ||
+            (engineBias == "BEARISH" && rawTradeDir == "LONG") ||
+            (engineBias == "BULLISH" && aiDir == "BEARISH") ||
             (engineBias == "BEARISH" && aiDir == "BULLISH")
-        val note = if (disagrees) {
-            "AI stance ($aiDir) disagrees with deterministic engine bias ($engineBias). Review underlying structure events before acting."
-        } else {
-            "Aligned or neutral relative to deterministic engine ($engineBias)."
+        val disagrees = blockedPrematureCall || oppositeToEngine
+
+        val finalTradeDir = when {
+            blockedPrematureCall -> if (mtf.status == SetupStatus.WAITING) "WAIT" else "NO_TRADE"
+            oppositeToEngine && engineHasActivePlan -> "WAIT"
+            else -> rawTradeDir
+        }
+        val suppressLevels = blockedPrematureCall || !engineHasActivePlan
+        val tp2Val = if (suppressLevels) "N/A" else (
+            json.optString("takeProfit2").takeIf { it.isNotBlank() && it != "N/A" }
+                ?: json.optString("takeProfit", "N/A")
+            )
+        val tp1Val = if (suppressLevels) "N/A" else json.optString("takeProfit1", "N/A")
+        val entryVal = if (suppressLevels) "N/A" else json.optString("entryRegion", "N/A")
+        val slVal = if (suppressLevels) "N/A" else json.optString("stopLoss", "N/A")
+        val rrVal = if (suppressLevels) "N/A" else json.optString("riskReward", "N/A")
+
+        val note = when {
+            blockedPrematureCall -> "Guardrail blocked premature $rawTradeDir call because ${mtf.status.label}: ETF/CETF must align with DTF via CHOCH/MSS first."
+            oppositeToEngine -> "AI stance ($aiDir / $rawTradeDir) conflicts with DTF engine bias ($engineBias). Wait for confirmed CHOCH/MSS alignment."
+            else -> "Aligned with deterministic DTF→ETF→CETF engine ($engineBias · ${mtf.status.label})."
         }
 
-        val tp2Val = json.optString("takeProfit2").takeIf { it.isNotBlank() && it != "N/A" }
-            ?: json.optString("takeProfit", "N/A")
-        val tp1Val = json.optString("takeProfit1", "N/A")
+        val missing = arrList("missingConfirmations").let { list ->
+            if (blockedPrematureCall && mtf.missingConditions.isNotEmpty()) {
+                (mtf.missingConditions + list).distinct()
+            } else list
+        }
+
         return AiAnalysisReport(
             providerName = providerName,
             modelName = modelName,
@@ -361,16 +499,16 @@ class AiOrchestrator {
             etfContext = json.optString("etfContext"),
             keyLiquidity = json.optString("keyLiquidity"),
             relevantPois = json.optString("relevantPois"),
-            tradeDirection = json.optString("tradeDirection", "NO_TRADE"),
-            entryRegion = json.optString("entryRegion", "N/A"),
-            stopLoss = json.optString("stopLoss", "N/A"),
+            tradeDirection = finalTradeDir,
+            entryRegion = entryVal,
+            stopLoss = slVal,
             takeProfit = tp2Val,
             takeProfit1 = tp1Val,
             takeProfit2 = tp2Val,
-            riskReward = json.optString("riskReward", "N/A"),
+            riskReward = rrVal,
             supportingEvidence = arrList("supportingEvidence"),
             conflictingEvidence = arrList("conflictingEvidence"),
-            missingConfirmations = arrList("missingConfirmations"),
+            missingConfirmations = missing,
             invalidatingConditions = arrList("invalidatingConditions"),
             confidenceAssessment = json.optString("confidenceAssessment"),
             explanation = json.optString("explanation"),
