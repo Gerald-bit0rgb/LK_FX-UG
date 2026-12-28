@@ -211,11 +211,11 @@ class AiOrchestrator {
         mtf: MtfAnalysisResult
     ): AiProviderRunResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        if (config.baseUrl.isBlank() || !config.baseUrl.startsWith("https://") || config.modelId.isBlank() || sessionApiKey.isBlank()) {
+        if (config.baseUrl.isBlank() || (!config.baseUrl.startsWith("https://") && !config.baseUrl.startsWith("http://")) || config.modelId.isBlank() || sessionApiKey.isBlank()) {
             return@withContext AiProviderRunResult(
                 slot = config.slot,
                 success = false,
-                error = "${config.slot.displayName} is not configured (requires HTTPS base URL, model ID, and session API key)."
+                error = "${config.slot.displayName} is not configured (requires HTTP/HTTPS base URL, model ID, and session API key)."
             )
         }
         try {
@@ -223,9 +223,8 @@ class AiOrchestrator {
             val reqJson = JSONObject().apply {
                 put("model", config.modelId)
                 put("temperature", 0.2)
-                put("response_format", JSONObject().put("type", "json_object"))
                 put("messages", JSONArray().apply {
-                    put(JSONObject().put("role", "system").put("content", SYSTEM_TRADING_RULES + " Respond with raw JSON containing keys: marketDirection, htfContext, mtfContext, etfContext, keyLiquidity, relevantPois, tradeDirection, entryRegion, stopLoss, takeProfit1, takeProfit2, takeProfit, riskReward, supportingEvidence, conflictingEvidence, missingConfirmations, invalidatingConditions, confidenceAssessment, explanation."))
+                    put(JSONObject().put("role", "system").put("content", SYSTEM_TRADING_RULES + " Respond with valid JSON containing keys: marketDirection, htfContext, mtfContext, etfContext, keyLiquidity, relevantPois, tradeDirection, entryRegion, stopLoss, takeProfit1, takeProfit2, takeProfit, riskReward, supportingEvidence, conflictingEvidence, missingConfirmations, invalidatingConditions, confidenceAssessment, explanation."))
                     put(JSONObject().put("role", "user").put("content", buildEvidencePrompt(mtf)))
                 })
             }

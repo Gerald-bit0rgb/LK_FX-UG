@@ -169,11 +169,12 @@ class TradingViewModel(
 
     private fun startTickerAndSessionLoop() {
         viewModelScope.launch {
-            delay(5_000L)
+            refreshQuotes(silent = false)
+            delay(2_000L)
             checkWatchlistSignals(silent = true)
             var tick = 0
             while (isActive) {
-                delay(30_000L)
+                delay(10_000L)
                 tick++
                 _state.update {
                     it.copy(
@@ -183,7 +184,7 @@ class TradingViewModel(
                     )
                 }
                 refreshQuotes(silent = true)
-                if (tick % 2 == 0) {
+                if (tick % 3 == 0) {
                     checkWatchlistSignals(silent = true)
                 }
             }
