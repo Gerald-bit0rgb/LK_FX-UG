@@ -20,6 +20,12 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("String", "MARKET_DATA_BACKEND_URL", "\"\"")
+    buildConfigField("String", "MARKET_DATA_WS_URL", "\"\"")
+    buildConfigField("String", "OANDA_API_TOKEN", "\"\"")
+    buildConfigField("String", "OANDA_ACCOUNT_ID", "\"\"")
+    buildConfigField("String", "OANDA_ENVIRONMENT", "\"practice\"")
+    buildConfigField("String", "TWELVE_DATA_API_KEY", "\"\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

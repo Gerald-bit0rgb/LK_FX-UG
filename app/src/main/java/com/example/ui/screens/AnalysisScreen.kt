@@ -168,21 +168,12 @@ private fun MtfTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            TerminalCard {
-                Text("Multi-Timeframe Hierarchy (${state.selectedSymbol})", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TfDropdown("DTF", state.mtfConfig.directionTf, Modifier.weight(1f)) {
-                        onUpdateMtfConfig(state.mtfConfig.copy(directionTf = it))
-                    }
-                    TfDropdown("MTF", state.mtfConfig.middleTf, Modifier.weight(1f)) {
-                        onUpdateMtfConfig(state.mtfConfig.copy(middleTf = it))
-                    }
-                    TfDropdown("ETF", state.mtfConfig.entryTf, Modifier.weight(1f)) {
-                        onUpdateMtfConfig(state.mtfConfig.copy(entryTf = it))
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.ui.components.SignalTimeframeSelectorCard(
+                    config = state.mtfConfig,
+                    title = "Multi-Timeframe Hierarchy (${state.selectedSymbol})",
+                    onUpdate = onUpdateMtfConfig
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onRunMtf,

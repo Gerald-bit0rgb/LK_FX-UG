@@ -106,7 +106,7 @@ object TradeLifecycleEngine {
     fun currenciesForSymbol(symbol: String): Set<String> {
         val up = symbol.uppercase()
         return when {
-            up in setOf("XAUUSD", "PAXGUSDT", "SLV", "SPY", "QQQ", "DIA", "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT") -> setOf("USD")
+            up in setOf("XAUUSD", "PAXGUSDT", "SLV", "QQQ", "DIA", "NAS100", "US30", "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT") -> setOf("USD")
             up.length == 6 && up.all { it.isLetter() } -> setOf(up.substring(0, 3), up.substring(3, 6))
             else -> emptySet()
         }

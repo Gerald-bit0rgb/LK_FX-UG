@@ -1,0 +1,14 @@
+{
+  "name": "lkfx-market-data-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-user OANDA v20 + Deriv WebSocket market-data proxy backend for LK_FX",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  }
+}

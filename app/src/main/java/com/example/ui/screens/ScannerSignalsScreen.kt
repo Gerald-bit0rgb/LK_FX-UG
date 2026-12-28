@@ -100,6 +100,7 @@ fun ScannerSignalsScreen(
     onToggleWatchlist: (String) -> Unit = {},
     onInspectSymbol: (String) -> Unit,
     onLogSignalToJournal: (JournalTrade) -> Unit,
+    onUpdateMtfConfig: (com.example.data.model.MtfConfig) -> Unit = {},
     onSendToRiskCalc: (symbol: String, direction: MarketBias, entry: Double, sl: Double, tp: Double) -> Unit = { _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
@@ -213,9 +214,10 @@ fun ScannerSignalsScreen(
                                 Text(sym, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                             }
                             Text(
-                                "Live: ${FormatUtils.formatPrice(q?.price, sym)} · ${inst.provider.displayName}",
+                                "Live: ${FormatUtils.formatPrice(q?.price, sym)} · " +
+                                    com.example.ui.components.formatActiveProviderLabel(sym, inst.provider.displayName, q).substringAfter("— ").trim(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextTertiary,
+                                color = if (q?.isBackupProvider == true) AmberWarn else TextTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -268,6 +270,11 @@ fun ScannerSignalsScreen(
             SectionHeader(
                 title = "Market Scanner & Signals",
                 subtitle = "Live Binance, Deriv & FX scanned with ${state.mtfConfig.directionTf.code}→${state.mtfConfig.middleTf.code}→${state.mtfConfig.entryTf.code}"
+            )
+            Spacer(Modifier.height(10.dp))
+            com.example.ui.components.SignalTimeframeSelectorCard(
+                config = state.mtfConfig,
+                onUpdate = onUpdateMtfConfig
             )
             Spacer(Modifier.height(10.dp))
             Button(
@@ -418,9 +425,14 @@ fun ScannerSignalsScreen(
                             Text(row.instrument.symbol, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                "Price: ${FormatUtils.formatPrice(row.quote?.price, row.instrument.symbol)} · ${row.instrument.provider.displayName}",
+                                "Price: ${FormatUtils.formatPrice(row.quote?.price, row.instrument.symbol)} · " +
+                                    com.example.ui.components.formatActiveProviderLabel(
+                                        row.instrument.symbol,
+                                        row.instrument.provider.displayName,
+                                        row.quote
+                                    ).substringAfter("— ").trim(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextTertiary,
+                                color = if (row.quote?.isBackupProvider == true) AmberWarn else TextTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -501,7 +513,7 @@ private fun AddWatchlistPairDialog(
         SupportedInstruments.list.filter {
             it.provider == ProviderType.BINANCE_PUBLIC ||
                 it.provider == ProviderType.DERIV_PUBLIC ||
-                it.provider == ProviderType.TWELVE_DATA
+                it.provider == ProviderType.OANDA_PROXY
         }
     }
     val matches = remember(query, signalCapable) {

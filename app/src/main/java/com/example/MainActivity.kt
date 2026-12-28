@@ -310,7 +310,7 @@ private fun AuthenticatedTerminal(
     val tradingVm: TradingViewModel = viewModel(
         key = "trading_${uid ?: "guest"}",
         factory = viewModelFactory {
-            initializer { TradingViewModel(PreferencesStore(context.applicationContext)) }
+            initializer { TradingViewModel(PreferencesStore(context.applicationContext), context.applicationContext) }
         }
     )
     // Firestore repository is strictly gated behind a verified Google Sign-In UID.
@@ -643,6 +643,7 @@ private fun AuthenticatedTerminal(
                             showGuestHint()
                         }
                     },
+                    onUpdateMtfConfig = { tradingVm.updateMtfConfig(it) },
                     onSendToRiskCalc = openRiskCalc
                 )
                 TerminalTab.MORE -> MoreToolsHubScreen(
@@ -688,7 +689,10 @@ private fun AuthenticatedTerminal(
                     onRefreshCalendar = { tradingVm.fetchEconomicCalendar(forceRefresh = true) },
                     riskPrefill = riskCalcPrefill,
                     onSaveTauric = { s, u, m, k, e -> tradingVm.saveTauricProvider(s, u, m, k, e) },
+                    onSaveOandaCredentials = { tok, acct, env -> tradingVm.saveAndTestOandaCredentials(tok, acct, env) },
+                    onClearOandaCredentials = { tradingVm.clearOandaCredentials() },
                     onTimezoneChange = { tradingVm.updateTimezone(it) },
+                    onUpdateMtfConfig = { tradingVm.updateMtfConfig(it) },
                     onRiskDefaultsChange = { b, r, rr -> tradingVm.updateRiskDefaults(b, r, rr) },
                     onSmcConfigChange = { ext, intB, bm -> tradingVm.updateSmcConfig(ext, intB, bm) },
                     onNotificationsToggle = { tradingVm.updateNotificationsEnabled(it) },

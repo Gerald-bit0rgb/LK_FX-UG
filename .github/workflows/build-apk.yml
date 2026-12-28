@@ -73,15 +73,30 @@ jobs:
             fi
           fi
 
-      - name: Configure optional market-data secrets (.env)
+      - name: Configure market-data settings (.env)
         env:
-          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
+          MARKET_DATA_BACKEND_URL: ${{ secrets.MARKET_DATA_BACKEND_URL }}
+          MARKET_DATA_WS_URL: ${{ secrets.MARKET_DATA_WS_URL }}
+          OANDA_API_TOKEN: ${{ secrets.OANDA_API_TOKEN }}
+          OANDA_ACCOUNT_ID: ${{ secrets.OANDA_ACCOUNT_ID }}
+          OANDA_ENVIRONMENT: ${{ secrets.OANDA_ENVIRONMENT }}
         run: |
-          if [ -n "$TWELVE_DATA_API_KEY" ]; then
-            printf 'TWELVE_DATA_API_KEY=%s\n' "$TWELVE_DATA_API_KEY" >> .env
-            echo "Injected TWELVE_DATA_API_KEY into .env from GitHub Secret."
+          if [ -n "$MARKET_DATA_BACKEND_URL" ]; then
+            printf 'MARKET_DATA_BACKEND_URL=%s\n' "$MARKET_DATA_BACKEND_URL" >> .env
+            echo "Injected MARKET_DATA_BACKEND_URL into .env."
+          fi
+          if [ -n "$MARKET_DATA_WS_URL" ]; then
+            printf 'MARKET_DATA_WS_URL=%s\n' "$MARKET_DATA_WS_URL" >> .env
+            echo "Injected MARKET_DATA_WS_URL into .env."
+          fi
+          if [ -n "$OANDA_API_TOKEN" ] && [ -n "$OANDA_ACCOUNT_ID" ]; then
+            OANDA_ENV="${OANDA_ENVIRONMENT:-practice}"
+            printf 'OANDA_API_TOKEN=%s\n' "$OANDA_API_TOKEN" >> .env
+            printf 'OANDA_ACCOUNT_ID=%s\n' "$OANDA_ACCOUNT_ID" >> .env
+            printf 'OANDA_ENVIRONMENT=%s\n' "$OANDA_ENV" >> .env
+            echo "Injected personal OANDA GitHub Actions Secrets into .env (environment: $OANDA_ENV)."
           else
-            echo "::notice::TWELVE_DATA_API_KEY secret not set; spot metals and index ETF proxies will show setup prompt."
+            echo "::notice::OANDA_API_TOKEN / OANDA_ACCOUNT_ID secrets not set; enter them in Settings or add them to GitHub Actions Secrets. Deriv backup stays active."
           fi
 
       - name: Build Debug APK

@@ -35,6 +35,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -157,17 +159,66 @@ fun StatusPill(
 }
 
 @Composable
-fun FeedStatusBadge(status: FeedStatus, wsLive: Boolean = false) {
+fun ConnectionStatusBadge(
+    status: com.example.data.marketdata.ConnectionStatus,
+    wsLive: Boolean = false
+) {
+    val (label, fg, bg, dot) = when (status) {
+        com.example.data.marketdata.ConnectionStatus.LIVE ->
+            QuadBadge(if (wsLive) "LIVE WS" else "LIVE", BullishGreen, BullishGreenMuted, true)
+        com.example.data.marketdata.ConnectionStatus.BACKUP_PROVIDER ->
+            QuadBadge("BACKUP PROVIDER", AmberWarn, AmberContainer, true)
+        com.example.data.marketdata.ConnectionStatus.RECONNECTING ->
+            QuadBadge("RECONNECTING", CyanInfo, CyanContainer, false)
+        com.example.data.marketdata.ConnectionStatus.DELAYED ->
+            QuadBadge("DELAYED", AmberWarn, AmberContainer, false)
+        com.example.data.marketdata.ConnectionStatus.DISCONNECTED ->
+            QuadBadge("DISCONNECTED", BearishRed, BearishRedMuted, false)
+    }
+    StatusPill(text = label, color = fg, backgroundColor = bg, showDot = dot)
+}
+
+private data class QuadBadge(val label: String, val fg: Color, val bg: Color, val dot: Boolean)
+
+@Composable
+fun FeedStatusBadge(
+    status: FeedStatus,
+    wsLive: Boolean = false,
+    connectionStatus: com.example.data.marketdata.ConnectionStatus? = null
+) {
+    if (connectionStatus != null) {
+        ConnectionStatusBadge(connectionStatus, wsLive = wsLive)
+        return
+    }
     val (label, fg, bg) = when {
         status == FeedStatus.LIVE && wsLive -> Triple("LIVE WS", BullishGreen, BullishGreenMuted)
-        status == FeedStatus.LIVE -> Triple("LIVE REST", BullishGreen, BullishGreenMuted)
-        status == FeedStatus.DELAYED -> Triple("DAILY REF", CyanInfo, CyanContainer)
-        status == FeedStatus.CACHED -> Triple("CACHED", AmberWarn, AmberContainer)
-        status == FeedStatus.CONNECTING -> Triple("SYNCING", AmberWarn, AmberContainer)
-        status == FeedStatus.UNAVAILABLE -> Triple("NO FEED", TextSecondary, ObsidianSurfaceVariant)
-        else -> Triple("ERROR", BearishRed, BearishRedMuted)
+        status == FeedStatus.LIVE -> Triple("LIVE", BullishGreen, BullishGreenMuted)
+        status == FeedStatus.DELAYED -> Triple("DELAYED", CyanInfo, CyanContainer)
+        status == FeedStatus.CACHED -> Triple("DELAYED", AmberWarn, AmberContainer)
+        status == FeedStatus.CONNECTING -> Triple("RECONNECTING", AmberWarn, AmberContainer)
+        status == FeedStatus.UNAVAILABLE -> Triple("DISCONNECTED", TextSecondary, ObsidianSurfaceVariant)
+        else -> Triple("DISCONNECTED", BearishRed, BearishRedMuted)
     }
     StatusPill(text = label, color = fg, backgroundColor = bg, showDot = status == FeedStatus.LIVE)
+}
+
+/**
+ * Formats an instrument's active provider string clearly, e.g.:
+ * "EURUSD — OANDA", "EURUSD — DERIV BACKUP", "V75 — DERIV"
+ */
+fun formatActiveProviderLabel(
+    symbol: String,
+    defaultProviderName: String,
+    quote: MarketQuote?
+): String {
+    val active = when {
+        quote == null -> defaultProviderName
+        quote.providerId == com.example.data.marketdata.ProviderId.NONE && quote.price == null -> "DISCONNECTED"
+        quote.isBackupProvider && quote.providerId != com.example.data.marketdata.ProviderId.NONE -> "${quote.providerId.label} BACKUP"
+        quote.providerId != com.example.data.marketdata.ProviderId.NONE -> quote.providerId.label
+        else -> quote.providerName.ifBlank { defaultProviderName }
+    }
+    return "$symbol — $active"
 }
 
 @Composable
@@ -641,4 +692,111 @@ fun QuickPriceAlertDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+private val SIGNAL_TF_PRESETS = listOf(
+    "H4-M15-M1" to com.example.data.model.MtfConfig(
+        directionTf = com.example.data.model.Timeframe.H4,
+        middleTf = com.example.data.model.Timeframe.M15,
+        entryTf = com.example.data.model.Timeframe.M1
+    ),
+    "H4-H1-M15" to com.example.data.model.MtfConfig(
+        directionTf = com.example.data.model.Timeframe.H4,
+        middleTf = com.example.data.model.Timeframe.H1,
+        entryTf = com.example.data.model.Timeframe.M15
+    ),
+    "D1-H4-H1" to com.example.data.model.MtfConfig(
+        directionTf = com.example.data.model.Timeframe.D1,
+        middleTf = com.example.data.model.Timeframe.H4,
+        entryTf = com.example.data.model.Timeframe.H1
+    ),
+    "H1-M15-M5" to com.example.data.model.MtfConfig(
+        directionTf = com.example.data.model.Timeframe.H1,
+        middleTf = com.example.data.model.Timeframe.M15,
+        entryTf = com.example.data.model.Timeframe.M5
+    )
+)
+
+@Composable
+fun SignalTimeframeSelectorCard(
+    config: com.example.data.model.MtfConfig,
+    title: String = "Signal & AI Timeframe Hierarchy",
+    subtitle: String = "Used for BUY/SELL signals, Entry, SL, TP, watchlist alerts & AI reports",
+    onUpdate: (com.example.data.model.MtfConfig) -> Unit
+) {
+    val valid = config.directionTf.rank > config.middleTf.rank && config.middleTf.rank > config.entryTf.rank
+    TerminalCard {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(2.dp))
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SIGNAL_TF_PRESETS.forEach { (label, preset) ->
+                val selected = config.directionTf == preset.directionTf &&
+                    config.middleTf == preset.middleTf &&
+                    config.entryTf == preset.entryTf
+                FilterChip(
+                    selected = selected,
+                    onClick = { onUpdate(config.copy(directionTf = preset.directionTf, middleTf = preset.middleTf, entryTf = preset.entryTf)) },
+                    label = { Text(label) },
+                    modifier = Modifier.height(48.dp).testTag("tf_preset_${label.lowercase()}")
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SignalTfDropdown("Direction (DTF)", config.directionTf, Modifier.weight(1f)) {
+                onUpdate(config.copy(directionTf = it))
+            }
+            SignalTfDropdown("Setup (MTF)", config.middleTf, Modifier.weight(1f)) {
+                onUpdate(config.copy(middleTf = it))
+            }
+            SignalTfDropdown("Entry (ETF)", config.entryTf, Modifier.weight(1f)) {
+                onUpdate(config.copy(entryTf = it))
+            }
+        }
+        if (!valid) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Hierarchy must be strictly decreasing: DTF > MTF > ETF (e.g. H4 → M15 → M1).",
+                style = MaterialTheme.typography.bodySmall,
+                color = BearishRed
+            )
+        }
+    }
+}
+
+@Composable
+private fun SignalTfDropdown(
+    label: String,
+    value: com.example.data.model.Timeframe,
+    modifier: Modifier = Modifier,
+    onSelect: (com.example.data.model.Timeframe) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Column(modifier = modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(4.dp))
+        Surface(
+            onClick = { open = true },
+            shape = RoundedCornerShape(10.dp),
+            color = ObsidianSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(value.code, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            com.example.data.model.Timeframe.entries.forEach { tf ->
+                DropdownMenuItem(text = { Text(tf.code) }, onClick = { open = false; onSelect(tf) })
+            }
+        }
+    }
 }

@@ -13,17 +13,19 @@ enum class Timeframe(
     val binanceInterval: String,
     val twelveDataInterval: String,
     val derivGranularity: Int?,
+    val oandaGranularity: String,
     val minutes: Int,
     val rank: Int
 ) {
-    M1("M1", "1m", "1min", 60, 1, 1),
-    M5("M5", "5m", "5min", 300, 5, 2),
-    M15("M15", "15m", "15min", 900, 15, 3),
-    M30("M30", "30m", "30min", 1800, 30, 4),
-    H1("H1", "1h", "1h", 3600, 60, 5),
-    H4("H4", "4h", "4h", 14400, 240, 6),
-    D1("D1", "1d", "1day", 86400, 1440, 7),
-    W1("W1", "1w", "1week", null, 10080, 8);
+    M1("M1", "1m", "1min", 60, "M1", 1, 1),
+    M5("M5", "5m", "5min", 300, "M5", 5, 2),
+    M15("M15", "15m", "15min", 900, "M15", 15, 3),
+    M30("M30", "30m", "30min", 1800, "M30", 30, 4),
+    H1("H1", "1h", "1h", 3600, "H1", 60, 5),
+    H4("H4", "4h", "4h", 14400, "H4", 240, 6),
+    D1("D1", "1d", "1day", 86400, "D", 1440, 7),
+    W1("W1", "1w", "1week", null, "W", 10080, 8),
+    MN1("MN1", "1M", "1month", null, "M", 43200, 9);
 
     companion object {
         fun fromCode(code: String): Timeframe =
@@ -41,6 +43,7 @@ enum class FeedStatus(val label: String) {
 }
 
 enum class ProviderType(val displayName: String) {
+    OANDA_PROXY("OANDA"),
     BINANCE_PUBLIC("Binance Public"),
     DERIV_PUBLIC("Deriv Public"),
     FRANKFURTER_ECB("Frankfurter ECB"),
@@ -90,7 +93,12 @@ data class MarketQuote(
     val providerName: String,
     val feedStatus: FeedStatus,
     val updatedAtMs: Long = 0L,
-    val statusDetail: String? = null
+    val statusDetail: String? = null,
+    val providerId: com.example.data.marketdata.ProviderId = com.example.data.marketdata.ProviderId.NONE,
+    val providerSymbol: String? = null,
+    val isBackupProvider: Boolean = false,
+    val connectionStatus: com.example.data.marketdata.ConnectionStatus? = null,
+    val freshness: com.example.data.marketdata.DataFreshness? = null
 )
 
 enum class DrawingType(val label: String) {
@@ -197,37 +205,38 @@ object SupportedInstruments {
         Instrument("BOOM500", "Boom 500 Index", AssetClass.DERIV, ProviderType.DERIV_PUBLIC, "BOOM500", derivTf, "24/7 Deriv spike index (public WebSocket)", 1.0, "USD"),
         Instrument("CRASH500", "Crash 500 Index", AssetClass.DERIV, ProviderType.DERIV_PUBLIC, "CRASH500", derivTf, "24/7 Deriv crash index (public WebSocket)", 1.0, "USD"),
         Instrument("STEP", "Step Index", AssetClass.DERIV, ProviderType.DERIV_PUBLIC, "stpRNG", derivTf, "24/7 Deriv fixed-step synthetic index", 1.0, "USD"),
-        // Forex Majors & Crosses (live intraday candles via Deriv Public WS, ECB daily quote fallback)
-        Instrument("EURUSD", "Euro / US Dollar", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxEURUSD", derivTf, "FX major · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "USD"),
-        Instrument("GBPUSD", "Pound / US Dollar", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxGBPUSD", derivTf, "FX major · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "USD"),
-        Instrument("USDJPY", "US Dollar / Yen", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxUSDJPY", derivTf, "FX major · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "JPY"),
-        Instrument("USDCHF", "US Dollar / Franc", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxUSDCHF", derivTf, "FX major · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "CHF"),
-        Instrument("AUDUSD", "Aussie / US Dollar", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxAUDUSD", derivTf, "FX major · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "USD"),
-        Instrument("USDCAD", "US Dollar / CAD", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxUSDCAD", derivTf, "FX major · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "CAD"),
-        Instrument("NZDUSD", "Kiwi / US Dollar", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxNZDUSD", derivTf, "FX major · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "USD"),
-        Instrument("EURGBP", "Euro / Pound", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxEURGBP", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "GBP"),
-        Instrument("EURJPY", "Euro / Yen", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxEURJPY", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "JPY"),
-        Instrument("GBPJPY", "Pound / Yen", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxGBPJPY", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "JPY"),
-        Instrument("AUDJPY", "Aussie / Yen", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxAUDJPY", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "JPY"),
-        Instrument("EURCHF", "Euro / Franc", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxEURCHF", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "CHF"),
-        Instrument("EURAUD", "Euro / Aussie", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxEURAUD", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "AUD"),
-        Instrument("GBPAUD", "Pound / Aussie", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxGBPAUD", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "AUD"),
-        Instrument("CADJPY", "CAD / Yen", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxCADJPY", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "JPY"),
-        Instrument("CHFJPY", "Franc / Yen", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxCHFJPY", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "JPY"),
-        Instrument("AUDCAD", "Aussie / CAD", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxAUDCAD", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "CAD"),
-        Instrument("AUDNZD", "Aussie / Kiwi", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxAUDNZD", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "NZD"),
-        Instrument("NZDJPY", "Kiwi / Yen", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxNZDJPY", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "JPY"),
-        Instrument("GBPCHF", "Pound / Franc", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxGBPCHF", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "CHF"),
-        // Metals & Indices (Live intraday M1–D1 via Deriv Public WebSocket)
-        Instrument("XAUUSD", "Spot Gold / USD", AssetClass.METALS, ProviderType.DERIV_PUBLIC, "frxXAUUSD", derivTf, "Spot Gold · live M1–D1 via Deriv WS", 100.0, "USD"),
-        Instrument("SLV", "Spot Silver / USD", AssetClass.METALS, ProviderType.DERIV_PUBLIC, "frxXAGUSD", derivTf, "Spot Silver · live M1–D1 via Deriv WS", 5000.0, "USD"),
-        Instrument("QQQ", "Nasdaq 100 Index", AssetClass.INDICES, ProviderType.DERIV_PUBLIC, "OTC_NDX", derivTf, "Nasdaq 100 Index · live M1–D1 via Deriv WS", 1.0, "USD"),
-        Instrument("DIA", "Dow Jones 30 Index", AssetClass.INDICES, ProviderType.DERIV_PUBLIC, "OTC_DJI", derivTf, "Dow Jones 30 Index · live M1–D1 via Deriv WS", 1.0, "USD"),
-        Instrument("SPY", "S&P 500 Index", AssetClass.INDICES, ProviderType.DERIV_PUBLIC, "OTC_SPX", derivTf, "S&P 500 Index · live M1–D1 via Deriv WS", 1.0, "USD")
+        // Forex Majors & Crosses (Primary: OANDA via server proxy, Secondary backup: Deriv WS)
+        Instrument("EURUSD", "Euro / US Dollar", AssetClass.FOREX, ProviderType.OANDA_PROXY, "EUR_USD", allTf, "Primary: OANDA · Backup: Deriv WS (frxEURUSD)", 100_000.0, "USD"),
+        Instrument("GBPUSD", "Pound / US Dollar", AssetClass.FOREX, ProviderType.OANDA_PROXY, "GBP_USD", allTf, "Primary: OANDA · Backup: Deriv WS (frxGBPUSD)", 100_000.0, "USD"),
+        Instrument("USDJPY", "US Dollar / Yen", AssetClass.FOREX, ProviderType.OANDA_PROXY, "USD_JPY", allTf, "Primary: OANDA · Backup: Deriv WS (frxUSDJPY)", 100_000.0, "JPY"),
+        Instrument("USDCHF", "US Dollar / Franc", AssetClass.FOREX, ProviderType.OANDA_PROXY, "USD_CHF", allTf, "Primary: OANDA · Backup: Deriv WS (frxUSDCHF)", 100_000.0, "CHF"),
+        Instrument("AUDUSD", "Aussie / US Dollar", AssetClass.FOREX, ProviderType.OANDA_PROXY, "AUD_USD", allTf, "Primary: OANDA · Backup: Deriv WS (frxAUDUSD)", 100_000.0, "USD"),
+        Instrument("USDCAD", "US Dollar / CAD", AssetClass.FOREX, ProviderType.OANDA_PROXY, "USD_CAD", allTf, "Primary: OANDA · Backup: Deriv WS (frxUSDCAD)", 100_000.0, "CAD"),
+        Instrument("NZDUSD", "Kiwi / US Dollar", AssetClass.FOREX, ProviderType.OANDA_PROXY, "NZD_USD", allTf, "Primary: OANDA · Backup: Deriv WS (frxNZDUSD)", 100_000.0, "USD"),
+        Instrument("EURGBP", "Euro / Pound", AssetClass.FOREX, ProviderType.OANDA_PROXY, "EUR_GBP", allTf, "Primary: OANDA · Backup: Deriv WS (frxEURGBP)", 100_000.0, "GBP"),
+        Instrument("EURJPY", "Euro / Yen", AssetClass.FOREX, ProviderType.OANDA_PROXY, "EUR_JPY", allTf, "Primary: OANDA · Backup: Deriv WS (frxEURJPY)", 100_000.0, "JPY"),
+        Instrument("GBPJPY", "Pound / Yen", AssetClass.FOREX, ProviderType.OANDA_PROXY, "GBP_JPY", allTf, "Primary: OANDA · Backup: Deriv WS (frxGBPJPY)", 100_000.0, "JPY"),
+        Instrument("AUDJPY", "Aussie / Yen", AssetClass.FOREX, ProviderType.OANDA_PROXY, "AUD_JPY", allTf, "Primary: OANDA · Backup: Deriv WS (frxAUDJPY)", 100_000.0, "JPY"),
+        Instrument("EURCHF", "Euro / Franc", AssetClass.FOREX, ProviderType.OANDA_PROXY, "EUR_CHF", allTf, "Primary: OANDA · Backup: Deriv WS (frxEURCHF)", 100_000.0, "CHF"),
+        Instrument("EURAUD", "Euro / Aussie", AssetClass.FOREX, ProviderType.OANDA_PROXY, "EUR_AUD", allTf, "Primary: OANDA · Backup: Deriv WS (frxEURAUD)", 100_000.0, "AUD"),
+        Instrument("GBPAUD", "Pound / Aussie", AssetClass.FOREX, ProviderType.OANDA_PROXY, "GBP_AUD", allTf, "Primary: OANDA · Backup: Deriv WS (frxGBPAUD)", 100_000.0, "AUD"),
+        Instrument("CADJPY", "CAD / Yen", AssetClass.FOREX, ProviderType.OANDA_PROXY, "CAD_JPY", allTf, "Primary: OANDA · Backup: Deriv WS (frxCADJPY)", 100_000.0, "JPY"),
+        Instrument("CHFJPY", "Franc / Yen", AssetClass.FOREX, ProviderType.OANDA_PROXY, "CHF_JPY", allTf, "Primary: OANDA · Backup: Deriv WS (frxCHFJPY)", 100_000.0, "JPY"),
+        Instrument("AUDCAD", "Aussie / CAD", AssetClass.FOREX, ProviderType.OANDA_PROXY, "AUD_CAD", allTf, "Primary: OANDA · Backup: Deriv WS (frxAUDCAD)", 100_000.0, "CAD"),
+        Instrument("AUDNZD", "Aussie / Kiwi", AssetClass.FOREX, ProviderType.OANDA_PROXY, "AUD_NZD", allTf, "Primary: OANDA · Backup: Deriv WS (frxAUDNZD)", 100_000.0, "NZD"),
+        Instrument("NZDJPY", "Kiwi / Yen", AssetClass.FOREX, ProviderType.OANDA_PROXY, "NZD_JPY", allTf, "Primary: OANDA · Backup: Deriv WS (frxNZDJPY)", 100_000.0, "JPY"),
+        Instrument("GBPCHF", "Pound / Franc", AssetClass.FOREX, ProviderType.OANDA_PROXY, "GBP_CHF", allTf, "Primary: OANDA · Backup: Deriv WS (frxGBPCHF)", 100_000.0, "CHF"),
+        // Metals & Supported Indices (Primary: OANDA via server proxy, Secondary backup: Deriv WS)
+        Instrument("XAUUSD", "Spot Gold / USD", AssetClass.METALS, ProviderType.OANDA_PROXY, "XAU_USD", allTf, "Primary: OANDA · Backup: Deriv WS (frxXAUUSD)", 100.0, "USD"),
+        Instrument("XAGUSD", "Spot Silver / USD", AssetClass.METALS, ProviderType.OANDA_PROXY, "XAG_USD", allTf, "Primary: OANDA · Backup: Deriv WS (frxXAGUSD)", 5000.0, "USD"),
+        Instrument("NAS100", "Nasdaq 100 Index", AssetClass.INDICES, ProviderType.OANDA_PROXY, "NAS100_USD", allTf, "Primary: OANDA · Backup: Deriv WS (OTC_NDX)", 1.0, "USD"),
+        Instrument("US30", "Dow Jones 30 Index", AssetClass.INDICES, ProviderType.OANDA_PROXY, "US30_USD", allTf, "Primary: OANDA · Backup: Deriv WS (OTC_DJI)", 1.0, "USD")
     )
 
-    fun bySymbol(symbol: String): Instrument =
-        list.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) } ?: list.first()
+    fun bySymbol(symbol: String): Instrument {
+        val canonical = com.example.data.marketdata.SymbolMapping.canonicalSymbol(symbol)
+        return list.firstOrNull { it.symbol.equals(canonical, ignoreCase = true) } ?: list.first()
+    }
 
     val liveSymbols: List<Instrument> =
         list.filter { it.provider == ProviderType.BINANCE_PUBLIC }
@@ -239,7 +248,8 @@ object SupportedInstruments {
                     "V75", "V100", "V50", "V75_1S", "V100_1S",
                     "BOOM1000", "CRASH1000", "BOOM500", "CRASH500", "STEP",
                     "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "USDCAD",
-                    "EURGBP", "EURJPY", "GBPJPY", "AUDJPY", "XAUUSD"
+                    "EURGBP", "EURJPY", "GBPJPY", "AUDJPY", "XAUUSD", "XAGUSD",
+                    "NAS100", "US30"
                 )
         }
 }

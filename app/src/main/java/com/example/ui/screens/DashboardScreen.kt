@@ -247,19 +247,36 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = state.selectedSymbol,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = com.example.ui.components.formatActiveProviderLabel(
+                                    symbol = state.selectedSymbol,
+                                    defaultProviderName = state.selectedInstrument.provider.displayName,
+                                    quote = quote
+                                ),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${state.selectedInstrument.provider.displayName} · ${state.selectedTimeframe.code}",
+                                text = buildString {
+                                    append(state.selectedInstrument.displayName)
+                                    append(" · ${state.selectedTimeframe.code}")
+                                    quote?.providerSymbol?.let { append(" · $it") }
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        FeedStatusBadge(quote?.feedStatus ?: FeedStatus.CONNECTING, wsLive = state.wsConnected)
+                        Spacer(Modifier.width(8.dp))
+                        FeedStatusBadge(
+                            status = quote?.feedStatus ?: FeedStatus.CONNECTING,
+                            wsLive = state.wsConnected,
+                            connectionStatus = quote?.connectionStatus
+                        )
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(
@@ -581,11 +598,40 @@ fun DashboardScreen(
             }
         }
 
+        // Multi-Provider Routing Status Strip
+        if (state.providerStatuses.isNotEmpty()) {
+            item(key = "provider_health_strip") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    state.providerStatuses.forEach { (pid, st) ->
+                        val (fg, bg) = when (st) {
+                            com.example.data.marketdata.ConnectionStatus.LIVE -> BullishGreen to EmeraldContainer
+                            com.example.data.marketdata.ConnectionStatus.RECONNECTING -> CyanInfo to ObsidianSurfaceVariant
+                            com.example.data.marketdata.ConnectionStatus.BACKUP_PROVIDER,
+                            com.example.data.marketdata.ConnectionStatus.DELAYED -> AmberWarn to AmberContainer
+                            com.example.data.marketdata.ConnectionStatus.DISCONNECTED -> BearishRed to ObsidianSurfaceVariant
+                        }
+                        val note = if (pid == com.example.data.marketdata.ProviderId.OANDA && !state.backendConfigured) {
+                            "OANDA: NOT SET"
+                        } else {
+                            "${pid.label}: ${st.badgeLabel}"
+                        }
+                        StatusPill(text = note, color = fg, backgroundColor = bg, showDot = st == com.example.data.marketdata.ConnectionStatus.LIVE)
+                    }
+                }
+            }
+        }
+
         // Watchlist Header
         item {
             SectionHeader(
                 title = "Live Markets & References",
-                subtitle = "Public feeds labeled honestly · Tap any instrument to analyze"
+                subtitle = "OANDA primary (FX/Metals/Indices) · Deriv primary (Synthetics) & backup"
             )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
@@ -704,14 +750,25 @@ fun DashboardScreen(
                         StatusPill(inst.assetClass.label, pillColor, ObsidianSurfaceVariant)
                     }
                     Spacer(Modifier.height(4.dp))
+                    val activeProviderText = com.example.ui.components.formatActiveProviderLabel(
+                        symbol = inst.symbol,
+                        defaultProviderName = inst.provider.displayName,
+                        quote = q
+                    )
                     Text(
-                        text = if (q?.feedStatus == FeedStatus.ERROR && !q.statusDetail.isNullOrBlank()) {
+                        text = if (q?.isBackupProvider == true) {
+                            activeProviderText + (q.statusDetail?.let { " · $it" } ?: "")
+                        } else if (q?.feedStatus == FeedStatus.ERROR && !q.statusDetail.isNullOrBlank()) {
                             q.statusDetail
                         } else {
-                            "${inst.provider.displayName}" + (if (inst.note != null) " · ${inst.note}" else "")
+                            activeProviderText + (q?.providerSymbol?.let { " ($it)" } ?: "")
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (q?.feedStatus == FeedStatus.ERROR) AmberWarn else TextTertiary,
+                        color = when {
+                            q?.isBackupProvider == true -> AmberWarn
+                            q?.feedStatus == FeedStatus.ERROR -> AmberWarn
+                            else -> TextTertiary
+                        },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -724,7 +781,10 @@ fun DashboardScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.height(4.dp))
-                    FeedStatusBadge(q?.feedStatus ?: FeedStatus.UNAVAILABLE)
+                    FeedStatusBadge(
+                        status = q?.feedStatus ?: FeedStatus.UNAVAILABLE,
+                        connectionStatus = q?.connectionStatus
+                    )
                 }
                 IconButton(onClick = { onToggleWatchlist(inst.symbol) }) {
                     Icon(

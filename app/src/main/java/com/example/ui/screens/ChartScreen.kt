@@ -172,15 +172,45 @@ fun ChartScreen(
                         modifier = Modifier.padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(state.selectedSymbol, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                        Column {
+                            Text(
+                                text = state.selectedSymbol,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                            val activeProv = com.example.ui.components.formatActiveProviderLabel(
+                                symbol = state.selectedSymbol,
+                                defaultProviderName = state.selectedInstrument.provider.displayName,
+                                quote = state.selectedQuote
+                            ).substringAfter("— ").trim()
+                            Text(
+                                text = activeProv,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.selectedQuote?.isBackupProvider == true) AmberWarn else TextTertiary,
+                                maxLines = 1
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
-                        FeedStatusBadge(state.selectedQuote?.feedStatus ?: FeedStatus.CONNECTING, wsLive = state.wsConnected)
+                        FeedStatusBadge(
+                            status = state.selectedQuote?.feedStatus ?: FeedStatus.CONNECTING,
+                            wsLive = state.wsConnected,
+                            connectionStatus = state.selectedQuote?.connectionStatus
+                        )
                     }
                 }
                 DropdownMenu(expanded = symbolMenuOpen, onDismissRequest = { symbolMenuOpen = false }) {
                     SupportedInstruments.list.forEach { inst ->
+                        val q = state.quotes[inst.symbol]
                         DropdownMenuItem(
-                            text = { Text("${inst.symbol} · ${inst.provider.displayName}") },
+                            text = {
+                                Text(
+                                    com.example.ui.components.formatActiveProviderLabel(
+                                        symbol = inst.symbol,
+                                        defaultProviderName = inst.provider.displayName,
+                                        quote = q
+                                    )
+                                )
+                            },
                             onClick = {
                                 symbolMenuOpen = false
                                 onSelectSymbol(inst.symbol)
@@ -504,7 +534,7 @@ fun ChartScreen(
                     onCrosshairCandle = { hoveredCandle = it },
                     activeTradePlan = activePlan,
                     tzId = tzId,
-                    isDailyOrHigher = state.selectedTimeframe in setOf(Timeframe.D1, Timeframe.W1),
+                    isDailyOrHigher = state.selectedTimeframe in setOf(Timeframe.D1, Timeframe.W1, Timeframe.MN1),
                     bidPrice = state.selectedQuote?.bid,
                     magnetSnap = magnetEnabled,
                     resetSignal = chartResetCounter,

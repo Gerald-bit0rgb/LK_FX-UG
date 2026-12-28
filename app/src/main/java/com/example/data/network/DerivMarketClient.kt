@@ -73,41 +73,140 @@ class DerivMarketClient(private val client: OkHttpClient) {
         // Prioritize 24/7 Deriv synthetics before FX pairs so they arrive first
         val ordered = instruments.sortedBy { if (it.assetClass == AssetClass.DERIV) 0 else 1 }
         var lastError = "Deriv WebSocket unreachable"
+        val combined = mutableMapOf<String, MarketQuote>()
+        var remaining = ordered
 
         for (host in wsHosts) {
-            val (fetched, hostErr) = fetchQuotesFromHost(host, ordered, now)
+            if (remaining.isEmpty()) break
+            val (fetched, hostErr) = fetchQuotesFromHost(host, remaining, now)
             if (hostErr != null) lastError = hostErr
-            val validCount = fetched.values.count { it.price != null }
-            if (validCount > 0) {
-                lastQuoteFetchMs = now
-                quoteCache.putAll(fetched.filterValues { it.price != null })
-                // Fill any symbols missing on this host from cache or error
-                return@withContext ordered.associate { inst ->
-                    inst.symbol to (fetched[inst.symbol]
-                        ?: quoteCache[inst.symbol]
-                        ?: MarketQuote(
-                            symbol = inst.symbol,
-                            providerName = ProviderType.DERIV_PUBLIC.displayName,
-                            feedStatus = FeedStatus.ERROR,
-                            statusDetail = lastError
-                        ))
+            fetched.forEach { (sym, q) ->
+                if (q.price != null && q.feedStatus != FeedStatus.ERROR) {
+                    combined[sym] = q
+                    quoteCache[sym] = q
+                } else if (!combined.containsKey(sym)) {
+                    combined[sym] = q
                 }
             }
-            if (fetched.isNotEmpty()) {
-                val firstErr = fetched.values.firstOrNull { !it.statusDetail.isNullOrBlank() }?.statusDetail
-                if (firstErr != null) lastError = firstErr
+            val missing = remaining.filter { inst ->
+                val q = combined[inst.symbol]
+                q?.price == null || q.feedStatus == FeedStatus.ERROR
+            }
+            if (missing.isEmpty()) break
+            remaining = missing
+        }
+
+        // Extra single-symbol tick fallback for any symbol (e.g., 1HZ100V / V100_1S) that skipped candle history
+        if (remaining.isNotEmpty()) {
+            for (host in wsHosts) {
+                if (remaining.isEmpty()) break
+                val tickRes = fetchTickFallbackFromHost(host, remaining, now)
+                tickRes.forEach { (sym, q) ->
+                    if (q.price != null) {
+                        combined[sym] = q
+                        quoteCache[sym] = q
+                    }
+                }
+                remaining = remaining.filter { inst -> combined[inst.symbol]?.price == null }
             }
         }
 
-        // All hosts failed: return cached values where available, otherwise honest ERROR quotes
-        ordered.associate { inst ->
-            inst.symbol to (quoteCache[inst.symbol] ?: MarketQuote(
-                symbol = inst.symbol,
-                providerName = ProviderType.DERIV_PUBLIC.displayName,
-                feedStatus = FeedStatus.ERROR,
-                statusDetail = lastError
-            ))
+        if (combined.values.any { it.price != null && it.feedStatus != FeedStatus.ERROR }) {
+            lastQuoteFetchMs = now
         }
+
+        ordered.associate { inst ->
+            val current = combined[inst.symbol]
+            inst.symbol to when {
+                current?.price != null && current.feedStatus != FeedStatus.ERROR -> current
+                quoteCache[inst.symbol] != null -> quoteCache[inst.symbol]!!.copy(
+                    feedStatus = FeedStatus.DELAYED,
+                    statusDetail = "Cached quote (latest Deriv refresh missed ${inst.providerSymbol})"
+                )
+                current != null -> current
+                else -> MarketQuote(
+                    symbol = inst.symbol,
+                    providerName = ProviderType.DERIV_PUBLIC.displayName,
+                    feedStatus = FeedStatus.ERROR,
+                    statusDetail = lastError
+                )
+            }
+        }
+    }
+
+    private suspend fun fetchTickFallbackFromHost(
+        hostUrl: String,
+        instruments: List<Instrument>,
+        now: Long
+    ): Map<String, MarketQuote> {
+        val idToInst = instruments.mapIndexed { idx, inst -> (idx + 1000) to inst }.toMap()
+        val results = ConcurrentHashMap<String, MarketQuote>()
+        val completed = AtomicInteger(0)
+        val done = CompletableDeferred<Unit>()
+        var socket: WebSocket? = null
+        try {
+            val req = Request.Builder().url(hostUrl).build()
+            socket = client.newWebSocket(req, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    idToInst.forEach { (reqId, inst) ->
+                        val payload = JSONObject()
+                            .put("ticks_history", inst.providerSymbol)
+                            .put("style", "ticks")
+                            .put("count", 2)
+                            .put("end", "latest")
+                            .put("adjust_start_time", 1)
+                            .put("req_id", reqId)
+                        webSocket.send(payload.toString())
+                    }
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    try {
+                        val root = JSONObject(text)
+                        val reqId = root.optInt("req_id", root.optJSONObject("echo_req")?.optInt("req_id", -1) ?: -1)
+                        val inst = idToInst[reqId] ?: return
+                        if (root.optJSONObject("error") == null) {
+                            val prices = root.optJSONObject("history")?.optJSONArray("prices")
+                            if (prices != null && prices.length() > 0) {
+                                val lastPx = prices.optString(prices.length() - 1).toDoubleOrNull()
+                                val prevPx = if (prices.length() >= 2) prices.optString(prices.length() - 2).toDoubleOrNull() else null
+                                val pct = if (lastPx != null && prevPx != null && prevPx > 0.0) {
+                                    ((lastPx - prevPx) / prevPx) * 100.0
+                                } else null
+                                if (lastPx != null && lastPx > 0.0) {
+                                    results[inst.symbol] = MarketQuote(
+                                        symbol = inst.symbol,
+                                        price = lastPx,
+                                        changePercent24h = pct,
+                                        providerName = ProviderType.DERIV_PUBLIC.displayName,
+                                        feedStatus = FeedStatus.LIVE,
+                                        updatedAtMs = now,
+                                        statusDetail = "Deriv tick (${inst.providerSymbol})"
+                                    )
+                                }
+                            }
+                        }
+                        if (completed.incrementAndGet() >= idToInst.size && !done.isCompleted) {
+                            done.complete(Unit)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (!done.isCompleted) done.complete(Unit)
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (!done.isCompleted) done.complete(Unit)
+                }
+            })
+            withTimeoutOrNull(8_000L) { done.await() }
+        } catch (_: Exception) {
+        } finally {
+            socket?.close(1000, "Tick fallback complete")
+        }
+        return results.toMap()
     }
 
     private suspend fun fetchQuotesFromHost(
@@ -129,14 +228,19 @@ class DerivMarketClient(private val client: OkHttpClient) {
 
             socket = client.newWebSocket(req, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    // Pace requests in small batches (4 every 150ms) to avoid shared rate-limit drops
+                    // Pace requests gently (3 every 180ms) to avoid shared WebSocket rate-limit drops
                     senderScope.launch {
                         val entries = idToInst.entries.toList()
-                        entries.chunked(4).forEachIndexed { batchIdx, chunk ->
-                            if (batchIdx > 0) delay(150L)
+                        entries.chunked(3).forEachIndexed { batchIdx, chunk ->
+                            if (batchIdx > 0) delay(180L)
                             if (done.isCompleted) return@launch
                             chunk.forEach { (reqId, inst) ->
-                                val granularity = if (inst.assetClass == AssetClass.FOREX || inst.assetClass == AssetClass.METALS || inst.assetClass == AssetClass.INDICES) 60 else 86400
+                                val granularity = if (
+                                    inst.assetClass == AssetClass.FOREX ||
+                                    inst.assetClass == AssetClass.METALS ||
+                                    inst.assetClass == AssetClass.INDICES ||
+                                    inst.providerSymbol.startsWith("1HZ")
+                                ) 60 else 86400
                                 val payload = JSONObject()
                                     .put("ticks_history", inst.providerSymbol)
                                     .put("style", "candles")

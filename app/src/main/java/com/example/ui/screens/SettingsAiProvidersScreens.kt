@@ -176,7 +176,17 @@ fun SettingsProfileScreen(
     userDisplayName: String?,
     isGuest: Boolean = false,
     prefs: AppPreferences,
+    oandaConfigured: Boolean = false,
+    oandaEnvironment: String = "practice",
+    oandaMaskedAccount: String = "",
+    oandaMaskedToken: String = "",
+    oandaTesting: Boolean = false,
+    oandaStatusMessage: String? = null,
+    oandaError: String? = null,
+    onSaveOandaCredentials: (token: String, accountId: String, environment: String) -> Unit = { _, _, _ -> },
+    onClearOandaCredentials: () -> Unit = {},
     onTimezoneChange: (String) -> Unit,
+    onUpdateMtfConfig: (com.example.data.model.MtfConfig) -> Unit = {},
     onRiskDefaultsChange: (balance: Double, riskPct: Double, minRr: Double) -> Unit = { _, _, _ -> },
     onSmcConfigChange: (extBars: Int, intBars: Int, method: BreakMethod) -> Unit,
     onNotificationsToggle: (Boolean) -> Unit,
@@ -219,6 +229,112 @@ fun SettingsProfileScreen(
                         Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = BearishRed)
                         Spacer(Modifier.width(8.dp))
                         Text("Sign Out", color = BearishRed)
+                    }
+                }
+            }
+        }
+
+        item {
+            var accountInput by remember { mutableStateOf("") }
+            var tokenInput by remember { mutableStateOf("") }
+            var selectedEnv by remember(oandaEnvironment) { mutableStateOf(oandaEnvironment) }
+
+            TerminalCard(borderColor = if (oandaConfigured) EmeraldPrimary.copy(alpha = 0.45f) else ObsidianSurfaceVariant) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("OANDA Market Data (No Server)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (oandaConfigured) {
+                                "Saved encrypted · ${oandaEnvironment.uppercase()} · Acct $oandaMaskedAccount · Key $oandaMaskedToken"
+                            } else {
+                                "Optional · Uses live Deriv backup automatically if left blank"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                    StatusPill(
+                        text = if (oandaTesting) "TESTING" else if (oandaConfigured) "CONNECTED" else "NOT SET",
+                        color = if (oandaTesting) CyanInfo else if (oandaConfigured) BullishGreen else AmberWarn,
+                        backgroundColor = if (oandaTesting) CyanContainer else if (oandaConfigured) BullishGreenMuted else AmberContainer,
+                        showDot = oandaConfigured && !oandaTesting
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Connects directly from your phone over HTTPS at \$0 cost. Your token and Account ID are encrypted with Android Keystore on this device only—never sent to GitHub or baked into the APK.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = selectedEnv == "practice",
+                        onClick = { selectedEnv = "practice" },
+                        label = { Text("Practice (Demo)") },
+                        modifier = Modifier.height(48.dp).testTag("oanda_env_practice_chip")
+                    )
+                    FilterChip(
+                        selected = selectedEnv == "live",
+                        onClick = { selectedEnv = "live" },
+                        label = { Text("Live") },
+                        modifier = Modifier.height(48.dp).testTag("oanda_env_live_chip")
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = accountInput,
+                    onValueChange = { accountInput = it },
+                    label = { Text("OANDA Account ID") },
+                    placeholder = { Text("e.g. 101-001-12345678-001") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("oanda_account_input")
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = { tokenInput = it },
+                    label = { Text("OANDA API Access Token") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("oanda_token_input")
+                )
+                oandaError?.let { err ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = BearishRed)
+                }
+                oandaStatusMessage?.let { msg ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = BullishGreen)
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            onSaveOandaCredentials(tokenInput, accountInput, selectedEnv)
+                        },
+                        enabled = !oandaTesting,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = TextOnEmerald),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("oanda_save_button")
+                    ) {
+                        Text(if (oandaTesting) "Testing…" else "Test & Save")
+                    }
+                    if (oandaConfigured) {
+                        OutlinedButton(
+                            onClick = {
+                                accountInput = ""
+                                tokenInput = ""
+                                onClearOandaCredentials()
+                            },
+                            enabled = !oandaTesting,
+                            modifier = Modifier.height(48.dp).testTag("oanda_clear_button")
+                        ) {
+                            Text("Clear", color = BearishRed)
+                        }
                     }
                 }
             }
@@ -296,6 +412,13 @@ fun SettingsProfileScreen(
                     Text(if (savedConfirm) "Saved Risk Defaults" else "Save Risk Defaults")
                 }
             }
+        }
+
+        item {
+            com.example.ui.components.SignalTimeframeSelectorCard(
+                config = prefs.mtfConfig,
+                onUpdate = onUpdateMtfConfig
+            )
         }
 
         item {

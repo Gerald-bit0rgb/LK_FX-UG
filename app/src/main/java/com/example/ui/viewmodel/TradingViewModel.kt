@@ -100,6 +100,15 @@ data class MarketUiState(
     val calendarError: String? = null,
     val lastQuoteRefreshMs: Long = 0L,
     val wsConnected: Boolean = false,
+    val backendConfigured: Boolean = false,
+    val oandaDirectConfigured: Boolean = false,
+    val oandaEnvironment: String = "practice",
+    val oandaMaskedAccount: String = "",
+    val oandaMaskedToken: String = "",
+    val oandaTesting: Boolean = false,
+    val oandaStatusMessage: String? = null,
+    val oandaError: String? = null,
+    val providerStatuses: List<Pair<com.example.data.marketdata.ProviderId, com.example.data.marketdata.ConnectionStatus>> = emptyList(),
     val sessionApiKeys: Map<AiProviderSlot, String> = emptyMap()
 ) {
     val selectedInstrument: Instrument get() = SupportedInstruments.bySymbol(selectedSymbol)
@@ -107,10 +116,11 @@ data class MarketUiState(
 }
 
 class TradingViewModel(
-    private val preferencesStore: PreferencesStore
+    private val preferencesStore: PreferencesStore,
+    appContext: android.content.Context? = null
 ) : ViewModel() {
 
-    private val marketService = MarketDataService()
+    private val marketService = MarketDataService(appContext)
     private val aiOrchestrator = AiOrchestrator()
 
     private val _state = MutableStateFlow(MarketUiState())
@@ -158,6 +168,21 @@ class TradingViewModel(
                     )
                 }
             }
+            syncOandaCredentialState()
+            if (marketService.oandaProxyClient.isConfigured()) {
+                marketService.clientWsManager.start(listOf(_state.value.selectedSymbol))
+                viewModelScope.launch {
+                    marketService.clientWsManager.quoteUpdates.collect { nq ->
+                        val mq = com.example.data.marketdata.PriceNormalizer.toMarketQuote(nq)
+                        _state.update { st ->
+                            st.copy(
+                                quotes = st.quotes + (mq.symbol to mq),
+                                providerStatuses = marketService.providerRouter.providerSummary()
+                            )
+                        }
+                    }
+                }
+            }
             refreshQuotes()
             loadSelectedChart()
             runMtfAnalysis()
@@ -201,7 +226,9 @@ class TradingViewModel(
                         quotes = quotes,
                         quotesLoading = false,
                         quotesError = null,
-                        lastQuoteRefreshMs = System.currentTimeMillis()
+                        lastQuoteRefreshMs = System.currentTimeMillis(),
+                        backendConfigured = marketService.providerRouter.isOandaConfigured(),
+                        providerStatuses = marketService.providerRouter.providerSummary()
                     )
                 }
                 evaluateLifecycles(quotes)
@@ -232,6 +259,9 @@ class TradingViewModel(
             )
         }
         viewModelScope.launch { preferencesStore.setDefaultSymbol(inst.symbol) }
+        if (marketService.oandaProxyClient.isConfigured()) {
+            marketService.clientWsManager.subscribe(inst.symbol)
+        }
         loadSelectedChart(force = true)
         runMtfAnalysis()
     }
@@ -279,8 +309,53 @@ class TradingViewModel(
     }
 
     private fun startLiveWebSocket(inst: Instrument, tf: Timeframe) {
-        if (inst.provider != ProviderType.BINANCE_PUBLIC && inst.provider != ProviderType.DERIV_PUBLIC) return
+        if (inst.provider != ProviderType.BINANCE_PUBLIC &&
+            inst.provider != ProviderType.DERIV_PUBLIC &&
+            inst.provider != ProviderType.OANDA_PROXY
+        ) return
         wsJob?.cancel()
+        if (inst.provider == ProviderType.OANDA_PROXY && marketService.oandaDirectClient.isConfigured()) {
+            wsJob = viewModelScope.launch {
+                val stepMs = tf.minutes.toLong() * 60_000L
+                marketService.oandaDirectClient.streamLivePrice(inst).collect { nq ->
+                    val px = nq.mid ?: return@collect
+                    val mq = com.example.data.marketdata.PriceNormalizer.toMarketQuote(nq)
+                    _state.update { st ->
+                        if (st.selectedSymbol != inst.symbol || st.selectedTimeframe != tf) return@update st
+                        val updated = st.candles.toMutableList()
+                        val last = updated.lastOrNull()
+                        if (last != null) {
+                            val bucketStart = (nq.timestampMs / stepMs) * stepMs
+                            if (bucketStart <= last.openTimeMs) {
+                                updated[updated.lastIndex] = last.copy(
+                                    high = maxOf(last.high, px),
+                                    low = minOf(last.low, px),
+                                    close = px
+                                )
+                            } else {
+                                updated += Candle(
+                                    openTimeMs = bucketStart,
+                                    closeTimeMs = bucketStart + stepMs - 1L,
+                                    open = px,
+                                    high = px,
+                                    low = px,
+                                    close = px,
+                                    volume = 0.0,
+                                    closed = false
+                                )
+                            }
+                        }
+                        st.copy(
+                            candles = updated.takeLast(200),
+                            quotes = st.quotes + (inst.symbol to mq),
+                            wsConnected = true
+                        )
+                    }
+                    evaluateLifecycles(_state.value.quotes)
+                }
+            }
+            return
+        }
         wsJob = viewModelScope.launch {
             marketService.streamLiveCandle(inst, tf).collect { live ->
                 _state.update { st ->
@@ -289,10 +364,17 @@ class TradingViewModel(
                     val idx = updated.indexOfLast { it.openTimeMs == live.openTimeMs }
                     if (idx >= 0) updated[idx] = live else updated.add(live)
                     val trimmed = updated.takeLast(200)
-                    val liveQuote = st.quotes[inst.symbol]?.copy(
+                    val existing = st.quotes[inst.symbol]
+                    val liveQuote = existing?.copy(
                         price = live.close,
                         feedStatus = FeedStatus.LIVE,
-                        updatedAtMs = System.currentTimeMillis()
+                        updatedAtMs = System.currentTimeMillis(),
+                        connectionStatus = if (existing.isBackupProvider) {
+                            com.example.data.marketdata.ConnectionStatus.BACKUP_PROVIDER
+                        } else {
+                            com.example.data.marketdata.ConnectionStatus.LIVE
+                        },
+                        freshness = com.example.data.marketdata.DataFreshness.REALTIME
                     )
                     val quotes = if (liveQuote != null) st.quotes + (inst.symbol to liveQuote) else st.quotes
                     val newSmc = if (live.closed || st.smcResult == null) {
@@ -315,12 +397,18 @@ class TradingViewModel(
     }
 
     fun updateMtfConfig(config: MtfConfig) {
-        _state.update { it.copy(mtfConfig = config) }
-        viewModelScope.launch { preferencesStore.updateMtfConfig(config) }
+        _state.update {
+            it.copy(
+                mtfConfig = config,
+                mtfError = if (MtfEngine.isValidHierarchy(config)) null else "Timeframes must be ordered strictly: DTF > MTF > ETF."
+            )
+        }
         if (MtfEngine.isValidHierarchy(config)) {
+            viewModelScope.launch { preferencesStore.updateMtfConfig(config) }
             runMtfAnalysis()
-        } else {
-            _state.update { it.copy(mtfError = "Timeframes must be ordered strictly: DTF > MTF > ETF.") }
+            if (preferences.value.watchlistSymbols.isNotEmpty()) {
+                checkWatchlistSignals(silent = true)
+            }
         }
     }
 
@@ -328,7 +416,7 @@ class TradingViewModel(
         val inst = _state.value.selectedInstrument
         val cfg = _state.value.mtfConfig
         if (inst.provider != ProviderType.BINANCE_PUBLIC &&
-            inst.provider != ProviderType.TWELVE_DATA &&
+            inst.provider != ProviderType.OANDA_PROXY &&
             inst.provider != ProviderType.DERIV_PUBLIC
         ) {
             _state.update {
@@ -399,7 +487,7 @@ class TradingViewModel(
                 val inst = SupportedInstruments.bySymbol(sym)
                 if (inst.provider != ProviderType.BINANCE_PUBLIC &&
                     inst.provider != ProviderType.DERIV_PUBLIC &&
-                    inst.provider != ProviderType.TWELVE_DATA
+                    inst.provider != ProviderType.OANDA_PROXY
                 ) continue
                 val d = marketService.fetchCandles(inst, cfg.directionTf, 120).getOrNull() ?: continue
                 val m = marketService.fetchCandles(inst, cfg.middleTf, 120).getOrNull() ?: continue
@@ -675,5 +763,90 @@ class TradingViewModel(
 
     fun deleteGuestDrawing(drawingId: String) {
         viewModelScope.launch { preferencesStore.deleteGuestDrawing(drawingId) }
+    }
+
+    private fun syncOandaCredentialState() {
+        val creds = marketService.oandaDirectClient.currentCredentials()
+        val maskedAcct = creds?.accountId?.let { id ->
+            if (id.length > 6) "••••${id.takeLast(4)}" else "••••"
+        }.orEmpty()
+        val maskedTok = creds?.apiToken?.let { FormatUtils.maskApiKey(it) }.orEmpty()
+        _state.update {
+            it.copy(
+                oandaDirectConfigured = creds != null,
+                oandaEnvironment = creds?.environment ?: "practice",
+                oandaMaskedAccount = maskedAcct,
+                oandaMaskedToken = maskedTok,
+                backendConfigured = marketService.providerRouter.isOandaConfigured()
+            )
+        }
+    }
+
+    fun saveAndTestOandaCredentials(apiToken: String, accountId: String, environment: String) {
+        val cleanTok = apiToken.trim()
+        val cleanAcct = accountId.trim()
+        val env = if (environment.equals("live", ignoreCase = true)) "live" else "practice"
+        if (cleanTok.isEmpty() || cleanAcct.isEmpty()) {
+            _state.update { it.copy(oandaError = "Enter both OANDA Account ID and API Token.", oandaStatusMessage = null) }
+            return
+        }
+        val store = marketService.oandaCredentialStore
+        if (store == null) {
+            _state.update { it.copy(oandaError = "Secure device storage unavailable.", oandaStatusMessage = null) }
+            return
+        }
+        _state.update { it.copy(oandaTesting = true, oandaError = null, oandaStatusMessage = "Testing OANDA connection…") }
+        viewModelScope.launch {
+            val testRes = marketService.oandaDirectClient.testConnection(cleanTok, cleanAcct, env)
+            testRes.onSuccess { count ->
+                val saved = store.save(cleanTok, cleanAcct, env)
+                if (saved) {
+                    syncOandaCredentialState()
+                    _state.update {
+                        it.copy(
+                            oandaTesting = false,
+                            oandaError = null,
+                            oandaStatusMessage = "Connected to OANDA ($env) · $count instruments verified. Saved encrypted on this device."
+                        )
+                    }
+                    refreshQuotes()
+                    loadSelectedChart(force = true)
+                } else {
+                    _state.update {
+                        it.copy(
+                            oandaTesting = false,
+                            oandaError = "Connected, but Android Keystore could not save encrypted credentials.",
+                            oandaStatusMessage = null
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        oandaTesting = false,
+                        oandaError = err.localizedMessage ?: "OANDA connection test failed.",
+                        oandaStatusMessage = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearOandaCredentials() {
+        marketService.oandaCredentialStore?.clear()
+        syncOandaCredentialState()
+        _state.update {
+            it.copy(
+                oandaError = null,
+                oandaStatusMessage = "OANDA credentials removed from this device. Using Deriv backup."
+            )
+        }
+        refreshQuotes()
+        loadSelectedChart(force = true)
+    }
+
+    override fun onCleared() {
+        marketService.clientWsManager.dispose()
+        super.onCleared()
     }
 }

@@ -9,7 +9,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.data.local.PreferencesStore
-import com.example.data.model.MtfConfig
 import com.example.data.model.ProviderType
 import com.example.data.model.SetupStatus
 import com.example.data.model.SupportedInstruments
@@ -40,8 +39,8 @@ class WatchlistSignalWorker(
             return Result.success()
         }
 
-        val service = MarketDataService()
-        val cfg = MtfConfig(minRiskReward = prefs.minRiskReward)
+        val service = MarketDataService(applicationContext)
+        val cfg = prefs.mtfConfig.copy(minRiskReward = prefs.minRiskReward)
         val smcCfg = prefs.smcConfig
         val dedupPrefs = applicationContext.getSharedPreferences(PREF_DEDUP, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -51,7 +50,7 @@ class WatchlistSignalWorker(
             val inst = SupportedInstruments.bySymbol(sym)
             if (inst.provider != ProviderType.BINANCE_PUBLIC &&
                 inst.provider != ProviderType.DERIV_PUBLIC &&
-                inst.provider != ProviderType.TWELVE_DATA
+                inst.provider != ProviderType.OANDA_PROXY
             ) continue
 
             val d = service.fetchCandles(inst, cfg.directionTf, 120).getOrNull() ?: continue

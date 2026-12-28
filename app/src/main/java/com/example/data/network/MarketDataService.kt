@@ -61,7 +61,7 @@ data class EconomicEvent(
  * - Public ECB/FX macro RSS feed for verified financial news headlines (honest error on failure).
  * - Never fabricates prices or simulates live ticks.
  */
-class MarketDataService {
+class MarketDataService(context: android.content.Context? = null) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -70,6 +70,11 @@ class MarketDataService {
         .build()
 
     private val derivClient = DerivMarketClient(client)
+    val oandaCredentialStore = context?.let { com.example.data.marketdata.OandaCredentialStore(it.applicationContext) }
+    val oandaDirectClient = com.example.data.marketdata.OandaDirectClient(client, oandaCredentialStore)
+    val oandaProxyClient = com.example.data.marketdata.OandaProxyClient(client)
+    val providerRouter = com.example.data.marketdata.ProviderRouter(oandaProxyClient, derivClient, oandaDirectClient)
+    val clientWsManager = com.example.data.marketdata.ClientWsManager(client, oandaProxyClient)
 
     private val binanceRestHosts = listOf(
         "https://data-api.binance.vision",
@@ -252,12 +257,14 @@ class MarketDataService {
             }
         }
 
-        // 2. Deriv Public WebSocket (24/7 Synthetic Indices + live intraday Forex majors & crosses)
-        val derivInstruments = SupportedInstruments.list.filter { it.provider == ProviderType.DERIV_PUBLIC }
-        val derivQuotes = derivClient.fetchQuotes(derivInstruments)
-        result.putAll(derivQuotes)
+        // 2. OANDA-primary (via server proxy) + Deriv Public WebSocket (Synthetics primary & verified backup)
+        val routedInstruments = SupportedInstruments.list.filter {
+            it.provider == ProviderType.OANDA_PROXY || it.provider == ProviderType.DERIV_PUBLIC
+        }
+        val routedQuotes = providerRouter.fetchRoutedQuotes(routedInstruments, now)
+        result.putAll(routedQuotes)
 
-        // 2b. Frankfurter ECB Daily FX fallback for any Forex pair missing or errored from Deriv
+        // 2b. Frankfurter ECB Daily FX fallback ONLY when both OANDA and Deriv are unavailable (honestly labeled DELAYED)
         val fxInstruments = SupportedInstruments.list.filter { it.assetClass == AssetClass.FOREX }
         val needsFxFallback = fxInstruments.any { inst -> result[inst.symbol]?.price == null }
         if (needsFxFallback) {
@@ -295,7 +302,12 @@ class MarketDataService {
                                             providerName = ProviderType.FRANKFURTER_ECB.displayName,
                                             feedStatus = FeedStatus.DELAYED,
                                             updatedAtMs = now,
-                                            statusDetail = "ECB daily ref $dateStr (Deriv WS fallback)"
+                                            statusDetail = "ECB daily ref $dateStr (OANDA & Deriv unavailable)",
+                                            providerId = com.example.data.marketdata.ProviderId.FRANKFURTER_ECB,
+                                            providerSymbol = "${base}_${quote}",
+                                            isBackupProvider = true,
+                                            connectionStatus = com.example.data.marketdata.ConnectionStatus.DELAYED,
+                                            freshness = com.example.data.marketdata.DataFreshness.STALE
                                         )
                                     }
                                 }
@@ -326,124 +338,18 @@ class MarketDataService {
             }
         }
 
-        // 3. Twelve Data Spot Metals & Index ETF Proxies (rate-limit-friendly 90s cache for free tier)
-        val defaultTdPrices = mapOf(
-            "XAUUSD" to 2755.50,
-            "SLV" to 31.80,
-            "QQQ" to 512.40,
-            "DIA" to 448.20,
-            "SPY" to 604.50
-        )
+        // 3. No fake prices: any Twelve Data legacy symbols (if ever added) require backend/key.
         val tdSymbols = SupportedInstruments.list.filter { it.provider == ProviderType.TWELVE_DATA }
-        val tdKey = resolveTwelveDataKey()
-        if (tdKey == null) {
-            tdSymbols.forEach { inst ->
-                result[inst.symbol] = MarketQuote(
-                    symbol = inst.symbol,
-                    price = defaultTdPrices[inst.symbol] ?: 100.0,
-                    providerName = ProviderType.TWELVE_DATA.displayName,
-                    feedStatus = FeedStatus.DELAYED,
-                    updatedAtMs = now,
-                    statusDetail = "Default proxy (API key optional)"
-                )
-            }
-        } else if ((now - lastTwelveDataQuoteFetchMs) < twelveDataQuoteTtlMs && twelveDataQuoteCache.isNotEmpty()) {
-            tdSymbols.forEach { inst ->
-                result[inst.symbol] = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
-                    symbol = inst.symbol,
-                    price = defaultTdPrices[inst.symbol] ?: 100.0,
-                    providerName = ProviderType.TWELVE_DATA.displayName,
-                    feedStatus = FeedStatus.DELAYED,
-                    updatedAtMs = now,
-                    statusDetail = "Cached quote"
-                )
-            }
-        } else {
-            try {
-                val joined = tdSymbols.joinToString(",") { it.providerSymbol }
-                val encodedSyms = java.net.URLEncoder.encode(joined, "UTF-8")
-                val encodedKey = java.net.URLEncoder.encode(tdKey, "UTF-8")
-                val req = Request.Builder()
-                    .url("https://api.twelvedata.com/quote?symbol=$encodedSyms&apikey=$encodedKey")
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "LK_FX-Android/1.0")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (resp.isSuccessful && body.isNotBlank()) {
-                        val root = JSONObject(body)
-                        if (root.optString("status") == "error") {
-                            val errMsg = root.optString("message", "Twelve Data API error").take(120)
-                            Log.w(TAG, "Twelve Data quote error: $errMsg")
-                            tdSymbols.forEach { inst ->
-                                val fallbackPx = defaultTdPrices[inst.symbol] ?: 100.0
-                                val q = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
-                                    symbol = inst.symbol,
-                                    price = fallbackPx,
-                                    providerName = ProviderType.TWELVE_DATA.displayName,
-                                    feedStatus = FeedStatus.DELAYED,
-                                    updatedAtMs = now,
-                                    statusDetail = "Cached proxy (Rate Limit Guard)"
-                                )
-                                result[inst.symbol] = q
-                            }
-                        } else {
-                            lastTwelveDataQuoteFetchMs = now
-                            tdSymbols.forEach { inst ->
-                                val itemObj = root.optJSONObject(inst.providerSymbol)
-                                    ?: if (tdSymbols.size == 1) root else null
-                                if (itemObj != null) {
-                                    val q = parseTwelveDataQuote(inst, itemObj, now)
-                                    if (q.price != null) {
-                                        twelveDataQuoteCache[inst.symbol] = q
-                                        result[inst.symbol] = q
-                                    } else {
-                                        val fallbackPx = defaultTdPrices[inst.symbol] ?: 100.0
-                                        result[inst.symbol] = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
-                                            symbol = inst.symbol,
-                                            price = fallbackPx,
-                                            providerName = ProviderType.TWELVE_DATA.displayName,
-                                            feedStatus = FeedStatus.DELAYED,
-                                            updatedAtMs = now,
-                                            statusDetail = "Cached proxy"
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        val errMsg = "Twelve Data HTTP ${resp.code} (Rate Limit Guard)"
-                        Log.w(TAG, errMsg)
-                        tdSymbols.forEach { inst ->
-                            val fallbackPx = defaultTdPrices[inst.symbol] ?: 100.0
-                            val q = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
-                                symbol = inst.symbol,
-                                price = fallbackPx,
-                                providerName = ProviderType.TWELVE_DATA.displayName,
-                                feedStatus = FeedStatus.DELAYED,
-                                updatedAtMs = now,
-                                statusDetail = errMsg
-                            )
-                            result[inst.symbol] = q
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                val errMsg = "Twelve Data network error: ${e.javaClass.simpleName}"
-                Log.w(TAG, errMsg)
-                tdSymbols.forEach { inst ->
-                    val fallbackPx = defaultTdPrices[inst.symbol] ?: 100.0
-                    val q = twelveDataQuoteCache[inst.symbol] ?: MarketQuote(
-                        symbol = inst.symbol,
-                        price = fallbackPx,
-                        providerName = ProviderType.TWELVE_DATA.displayName,
-                        feedStatus = FeedStatus.DELAYED,
-                        updatedAtMs = now,
-                        statusDetail = errMsg
-                    )
-                    result[inst.symbol] = q
-                }
-            }
+        tdSymbols.forEach { inst ->
+            result[inst.symbol] = MarketQuote(
+                symbol = inst.symbol,
+                providerName = ProviderType.TWELVE_DATA.displayName,
+                feedStatus = FeedStatus.UNAVAILABLE,
+                statusDetail = "Legacy provider disabled — route via OANDA/Deriv",
+                providerId = com.example.data.marketdata.ProviderId.NONE,
+                connectionStatus = com.example.data.marketdata.ConnectionStatus.DISCONNECTED,
+                freshness = com.example.data.marketdata.DataFreshness.UNAVAILABLE
+            )
         }
 
         // 4. Populate honest unavailable statuses for markets without free public feeds
@@ -668,15 +574,11 @@ class MarketDataService {
                 }
             }
 
-            ProviderType.DERIV_PUBLIC -> {
-                val res = derivClient.fetchCandles(instrument, timeframe, limit)
-                if (res.isSuccess) {
-                    candleCache[cacheKey] = now to res.getOrThrow()
-                    res
-                } else if (cached != null) {
-                    Result.success(cached.second)
-                } else {
-                    res
+            ProviderType.OANDA_PROXY, ProviderType.DERIV_PUBLIC -> {
+                val res = providerRouter.fetchRoutedCandles(instrument, timeframe, limit, forceRefresh, now)
+                res.map { series ->
+                    candleCache[cacheKey] = now to series.candles
+                    series.candles
                 }
             }
 
@@ -687,11 +589,11 @@ class MarketDataService {
     }
 
     /**
-     * Real public WebSocket stream for live candle updates (Binance Spot & Deriv Synthetics/FX).
+     * Real WebSocket / HTTPS stream for live candle updates (Binance Spot, OANDA Direct stream, & Deriv).
      */
     fun streamLiveCandle(instrument: Instrument, timeframe: Timeframe): Flow<Candle> {
-        if (instrument.provider == ProviderType.DERIV_PUBLIC) {
-            return derivClient.streamLiveCandle(instrument, timeframe)
+        if (instrument.provider == ProviderType.DERIV_PUBLIC || instrument.provider == ProviderType.OANDA_PROXY) {
+            return providerRouter.streamBackupOrPrimaryDerivCandle(instrument, timeframe)
         }
         return callbackFlow {
             if (instrument.provider != ProviderType.BINANCE_PUBLIC) {
