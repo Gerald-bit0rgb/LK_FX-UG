@@ -144,14 +144,10 @@ class ProviderRouter(
                     healthMonitor.recordSuccess(ProviderId.DERIV, inst.symbol, nowMs)
                     val decision = failoverManager.resolveRoute(route, nowMs)
                     val detail = if (isBackup) {
-                        val baseNote = if (isOandaConfigured()) {
-                            "OANDA unavailable — DERIV BACKUP ($derivSym)"
-                        } else {
-                            "DERIV BACKUP ($derivSym) · Add OANDA token in Settings"
-                        }
+                        val baseNote = "DERIV LIVE ($derivSym)"
                         if (q.feedStatus == FeedStatus.DELAYED) "$baseNote · Last close" else baseNote
                     } else {
-                        q.statusDetail ?: "Deriv synthetic ($derivSym)"
+                        q.statusDetail ?: "DERIV LIVE ($derivSym)"
                     }
                     val connStatus = when {
                         q.feedStatus == FeedStatus.DELAYED -> ConnectionStatus.DELAYED

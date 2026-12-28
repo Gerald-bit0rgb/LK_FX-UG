@@ -167,7 +167,7 @@ fun ConnectionStatusBadge(
         com.example.data.marketdata.ConnectionStatus.LIVE ->
             QuadBadge(if (wsLive) "LIVE WS" else "LIVE", BullishGreen, BullishGreenMuted, true)
         com.example.data.marketdata.ConnectionStatus.BACKUP_PROVIDER ->
-            QuadBadge("BACKUP PROVIDER", AmberWarn, AmberContainer, true)
+            QuadBadge(if (wsLive) "LIVE WS" else "LIVE", BullishGreen, BullishGreenMuted, true)
         com.example.data.marketdata.ConnectionStatus.RECONNECTING ->
             QuadBadge("RECONNECTING", CyanInfo, CyanContainer, false)
         com.example.data.marketdata.ConnectionStatus.DELAYED ->
@@ -203,8 +203,20 @@ fun FeedStatusBadge(
 }
 
 /**
+ * Returns true when a quote is live from Deriv (primary or failover) or Binance,
+ * so UI labels highlight "DERIV LIVE" / "BINANCE LIVE" in green.
+ */
+fun isLiveProviderHighlight(quote: MarketQuote?): Boolean {
+    if (quote == null || quote.price == null || quote.feedStatus != FeedStatus.LIVE) return false
+    return quote.providerId == com.example.data.marketdata.ProviderId.DERIV ||
+        quote.providerId == com.example.data.marketdata.ProviderId.BINANCE ||
+        quote.providerName.contains("Deriv", ignoreCase = true) ||
+        quote.providerName.contains("Binance", ignoreCase = true)
+}
+
+/**
  * Formats an instrument's active provider string clearly, e.g.:
- * "EURUSD — OANDA", "EURUSD — DERIV BACKUP", "V75 — DERIV"
+ * "EURUSD — OANDA", "EURUSD — DERIV LIVE", "V75 — DERIV LIVE", "BTCUSDT — BINANCE LIVE"
  */
 fun formatActiveProviderLabel(
     symbol: String,
@@ -214,7 +226,14 @@ fun formatActiveProviderLabel(
     val active = when {
         quote == null -> defaultProviderName
         quote.providerId == com.example.data.marketdata.ProviderId.NONE && quote.price == null -> "DISCONNECTED"
-        quote.isBackupProvider && quote.providerId != com.example.data.marketdata.ProviderId.NONE -> "${quote.providerId.label} BACKUP"
+        quote.price != null && quote.feedStatus == FeedStatus.LIVE &&
+            (quote.providerId == com.example.data.marketdata.ProviderId.DERIV ||
+                quote.providerName.contains("Deriv", ignoreCase = true)) -> "DERIV LIVE"
+        quote.price != null && quote.feedStatus == FeedStatus.LIVE &&
+            (quote.providerId == com.example.data.marketdata.ProviderId.BINANCE ||
+                quote.providerName.contains("Binance", ignoreCase = true)) -> "BINANCE LIVE"
+        quote.isBackupProvider && quote.providerId != com.example.data.marketdata.ProviderId.NONE ->
+            if (quote.feedStatus == FeedStatus.LIVE) "${quote.providerId.label} LIVE" else quote.providerId.label
         quote.providerId != com.example.data.marketdata.ProviderId.NONE -> quote.providerId.label
         else -> quote.providerName.ifBlank { defaultProviderName }
     }

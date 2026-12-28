@@ -217,7 +217,7 @@ fun ScannerSignalsScreen(
                                 "Live: ${FormatUtils.formatPrice(q?.price, sym)} · " +
                                     com.example.ui.components.formatActiveProviderLabel(sym, inst.provider.displayName, q).substringAfter("— ").trim(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (q?.isBackupProvider == true) AmberWarn else TextTertiary,
+                                color = if (com.example.ui.components.isLiveProviderHighlight(q)) BullishGreen else TextTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -432,7 +432,7 @@ fun ScannerSignalsScreen(
                                         row.quote
                                     ).substringAfter("— ").trim(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (row.quote?.isBackupProvider == true) AmberWarn else TextTertiary,
+                                color = if (com.example.ui.components.isLiveProviderHighlight(row.quote)) BullishGreen else TextTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

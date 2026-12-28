@@ -186,7 +186,7 @@ fun ChartScreen(
                             Text(
                                 text = activeProv,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (state.selectedQuote?.isBackupProvider == true) AmberWarn else TextTertiary,
+                                color = if (com.example.ui.components.isLiveProviderHighlight(state.selectedQuote)) BullishGreen else TextTertiary,
                                 maxLines = 1
                             )
                         }

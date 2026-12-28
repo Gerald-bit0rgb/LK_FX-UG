@@ -610,18 +610,26 @@ fun DashboardScreen(
                 ) {
                     state.providerStatuses.forEach { (pid, st) ->
                         val (fg, bg) = when (st) {
-                            com.example.data.marketdata.ConnectionStatus.LIVE -> BullishGreen to EmeraldContainer
+                            com.example.data.marketdata.ConnectionStatus.LIVE,
+                            com.example.data.marketdata.ConnectionStatus.BACKUP_PROVIDER -> BullishGreen to EmeraldContainer
                             com.example.data.marketdata.ConnectionStatus.RECONNECTING -> CyanInfo to ObsidianSurfaceVariant
-                            com.example.data.marketdata.ConnectionStatus.BACKUP_PROVIDER,
                             com.example.data.marketdata.ConnectionStatus.DELAYED -> AmberWarn to AmberContainer
                             com.example.data.marketdata.ConnectionStatus.DISCONNECTED -> BearishRed to ObsidianSurfaceVariant
                         }
                         val note = if (pid == com.example.data.marketdata.ProviderId.OANDA && !state.backendConfigured) {
                             "OANDA: NOT SET"
+                        } else if (st == com.example.data.marketdata.ConnectionStatus.BACKUP_PROVIDER) {
+                            "${pid.label}: LIVE"
                         } else {
                             "${pid.label}: ${st.badgeLabel}"
                         }
-                        StatusPill(text = note, color = fg, backgroundColor = bg, showDot = st == com.example.data.marketdata.ConnectionStatus.LIVE)
+                        StatusPill(
+                            text = note,
+                            color = fg,
+                            backgroundColor = bg,
+                            showDot = st == com.example.data.marketdata.ConnectionStatus.LIVE ||
+                                st == com.example.data.marketdata.ConnectionStatus.BACKUP_PROVIDER
+                        )
                     }
                 }
             }
@@ -755,18 +763,18 @@ fun DashboardScreen(
                         defaultProviderName = inst.provider.displayName,
                         quote = q
                     )
+                    val liveHighlight = com.example.ui.components.isLiveProviderHighlight(q)
                     Text(
-                        text = if (q?.isBackupProvider == true) {
-                            activeProviderText + (q.statusDetail?.let { " · $it" } ?: "")
-                        } else if (q?.feedStatus == FeedStatus.ERROR && !q.statusDetail.isNullOrBlank()) {
+                        text = if (q?.feedStatus == FeedStatus.ERROR && !q.statusDetail.isNullOrBlank()) {
                             q.statusDetail
                         } else {
                             activeProviderText + (q?.providerSymbol?.let { " ($it)" } ?: "")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = when {
-                            q?.isBackupProvider == true -> AmberWarn
+                            liveHighlight -> BullishGreen
                             q?.feedStatus == FeedStatus.ERROR -> AmberWarn
+                            q?.feedStatus == FeedStatus.DELAYED -> AmberWarn
                             else -> TextTertiary
                         },
                         maxLines = 2,

@@ -161,7 +161,11 @@ class MarketDataService(context: android.content.Context? = null) {
                 volume24h = obj.optString("quoteVolume").toDoubleOrNull(),
                 providerName = ProviderType.BINANCE_PUBLIC.displayName,
                 feedStatus = FeedStatus.LIVE,
-                updatedAtMs = now
+                updatedAtMs = now,
+                providerId = com.example.data.marketdata.ProviderId.BINANCE,
+                providerSymbol = sym,
+                connectionStatus = com.example.data.marketdata.ConnectionStatus.LIVE,
+                freshness = com.example.data.marketdata.DataFreshness.REALTIME
             )
         }
         return parsed
@@ -231,7 +235,11 @@ class MarketDataService(context: android.content.Context? = null) {
                                         providerName = ProviderType.BINANCE_PUBLIC.displayName,
                                         feedStatus = FeedStatus.LIVE,
                                         updatedAtMs = now,
-                                        statusDetail = "Spot price via ${host.removePrefix("https://")}"
+                                        statusDetail = "Spot price via ${host.removePrefix("https://")}",
+                                        providerId = com.example.data.marketdata.ProviderId.BINANCE,
+                                        providerSymbol = inst.providerSymbol,
+                                        connectionStatus = com.example.data.marketdata.ConnectionStatus.LIVE,
+                                        freshness = com.example.data.marketdata.DataFreshness.REALTIME
                                     )
                                     anyLoaded = true
                                 }

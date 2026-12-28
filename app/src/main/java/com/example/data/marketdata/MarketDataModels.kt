@@ -91,7 +91,10 @@ data class NormalizedQuote(
     val providerBadgeText: String
         get() = when {
             provider == ProviderId.NONE -> "DISCONNECTED"
-            isBackup -> "${provider.label} BACKUP"
+            (provider == ProviderId.DERIV || provider == ProviderId.BINANCE) &&
+                (connectionStatus == ConnectionStatus.LIVE || connectionStatus == ConnectionStatus.BACKUP_PROVIDER) ->
+                "${provider.label} LIVE"
+            isBackup && connectionStatus == ConnectionStatus.BACKUP_PROVIDER -> "${provider.label} LIVE"
             else -> provider.label
         }
 
