@@ -12,6 +12,7 @@ import com.example.data.model.MarketBias
 import com.example.data.model.MitigationStatus
 import com.example.data.model.OrderBlock
 import com.example.data.model.PremiumDiscountRange
+import com.example.data.model.SessionLevelSet
 import com.example.data.model.SmcAnalysisResult
 import com.example.data.model.SmcConfig
 import com.example.data.model.StructureEvent
@@ -35,7 +36,8 @@ object SmcEngine {
         timeframe: String,
         allCandles: List<Candle>,
         config: SmcConfig = SmcConfig(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        sessionLevels: SessionLevelSet? = null
     ): SmcAnalysisResult {
         val sorted = allCandles
             .filter { it.open > 0 && it.high >= it.low && it.close > 0 && it.openTimeMs > 0 }
@@ -61,7 +63,8 @@ object SmcEngine {
                 premiumDiscount = null,
                 displacements = emptyList(),
                 consolidation = false,
-                summaryExplanation = "Insufficient closed candle history (${sorted.size} candles) to evaluate $timeframe structure reliably."
+                summaryExplanation = "Insufficient closed candle history (${sorted.size} candles) to evaluate $timeframe structure reliably.",
+                lastClosedCandleIndex = (sorted.size - 1).coerceAtLeast(0)
             )
         }
 
@@ -78,12 +81,13 @@ object SmcEngine {
 
         val atrSeries = computeAtr(closedCandles, period = 14)
         val displacements = detectDisplacement(closedCandles, atrSeries, config.displacementAtrMultiple)
-        val fvgs = detectFvgs(closedCandles, symbol, timeframe, config.minFvgPct)
+        val fvgs = detectFvgs(closedCandles, symbol, timeframe, config.minFvgPct, atrSeries)
 
         val structureEvents = detectStructureEvents(
             candles = closedCandles,
             swings = externalSwings,
             tier = StructureTier.EXTERNAL,
+            rightBars = config.externalRightBars,
             symbol = symbol,
             timeframe = timeframe,
             method = config.breakMethod,
@@ -93,6 +97,7 @@ object SmcEngine {
             candles = closedCandles,
             swings = internalSwings,
             tier = StructureTier.INTERNAL,
+            rightBars = config.internalRightBars,
             symbol = symbol,
             timeframe = timeframe,
             method = config.breakMethod,
@@ -101,27 +106,24 @@ object SmcEngine {
         )
 
         val sortedEvents = structureEvents.sortedWith(compareBy({ it.timestampMs }, { it.tier.ordinal }))
-        val orderBlocks = detectOrderBlocks(closedCandles, sortedEvents, timeframe)
-        val rejectionBlocks = detectRejectionBlocks(closedCandles, timeframe)
-        val breakerBlocks = detectBreakerBlocks(closedCandles, orderBlocks, timeframe)
-        val liquidityLevels = detectLiquidityLevels(closedCandles, externalSwings, config.equalLevelTolerancePct, symbol)
+        val orderBlocks = detectOrderBlocks(closedCandles, sortedEvents, timeframe, externalSwings)
+        val rejectionBlocks = detectRejectionBlocks(closedCandles, timeframe, atrSeries, externalSwings)
+        val breakerBlocks = detectBreakerBlocks(closedCandles, orderBlocks, sortedEvents, timeframe)
+        val liquidityLevels = detectLiquidityLevels(
+            candles = closedCandles,
+            swings = externalSwings,
+            tolerancePct = config.equalLevelTolerancePct,
+            symbol = symbol,
+            atrValue = atrSeries.lastOrNull() ?: 0.0,
+            sessionLevels = sessionLevels
+        )
         val sweeps = detectLiquiditySweeps(closedCandles, liquidityLevels, config.sweepMethod, symbol, timeframe)
 
-        val consolidation = detectConsolidation(closedCandles, sortedEvents.filter { it.tier == StructureTier.EXTERNAL }, atrSeries)
-        val bias = determineBias(sortedEvents.filter { it.tier == StructureTier.EXTERNAL }, externalSwings, consolidation)
+        val extEvents = sortedEvents.filter { it.tier == StructureTier.EXTERNAL }
+        val consolidation = detectConsolidation(closedCandles, extEvents, atrSeries)
+        val bias = determineBias(extEvents, externalSwings, consolidation)
 
-        val lastHigh = externalSwings.lastOrNull { it.type == SwingType.HIGH && it.confirmed }
-        val lastLow = externalSwings.lastOrNull { it.type == SwingType.LOW && it.confirmed }
-        val premiumDiscount = if (lastHigh != null && lastLow != null && lastHigh.price > lastLow.price) {
-            PremiumDiscountRange(
-                swingHigh = lastHigh.price,
-                swingLow = lastLow.price,
-                highTimeMs = lastHigh.timestampMs,
-                lowTimeMs = lastLow.timestampMs,
-                currentPrice = currentPrice,
-                tier = StructureTier.EXTERNAL
-            )
-        } else null
+        val premiumDiscount = computeActiveDealingRange(closedCandles, externalSwings, extEvents, currentPrice, bias)
 
         val summary = buildSummaryExplanation(symbol, timeframe, bias, sortedEvents, fvgs, orderBlocks, sweeps, premiumDiscount, consolidation)
 
@@ -145,7 +147,8 @@ object SmcEngine {
             displacements = displacements,
             consolidation = consolidation,
             summaryExplanation = summary,
-            atrValue = atrSeries.lastOrNull() ?: 0.0
+            atrValue = atrSeries.lastOrNull() ?: 0.0,
+            lastClosedCandleIndex = closedCandles.lastIndex.coerceAtLeast(0)
         )
     }
 
@@ -278,18 +281,22 @@ object SmcEngine {
         candles: List<Candle>,
         symbol: String,
         timeframe: String,
-        minGapPct: Double
+        minGapPct: Double,
+        atrSeries: List<Double> = emptyList()
     ): List<FvgZone> {
         val out = mutableListOf<FvgZone>()
         for (i in 2 until candles.size) {
             val c1 = candles[i - 2]
             val c2 = candles[i - 1]
             val c3 = candles[i]
+            val localAtr = atrSeries.getOrNull(i - 1)?.takeIf { it > 0.0 } ?: 0.0
 
             // Bullish FVG: c1.high < c3.low
             if (c1.high < c3.low && c2.close > c1.high) {
-                val gapPct = ((c3.low - c1.high) / c2.close) * 100.0
-                if (gapPct >= minGapPct) {
+                val gap = c3.low - c1.high
+                val gapPct = (gap / c2.close) * 100.0
+                val atrOk = localAtr <= 0.0 || gap >= localAtr * 0.12
+                if (gapPct >= minGapPct && atrOk) {
                     val (status, pct) = evaluateFvgMitigation(candles, i + 1, c3.low, c1.high, true)
                     out.add(
                         FvgZone(
@@ -304,12 +311,35 @@ object SmcEngine {
                             mitigationPercent = pct
                         )
                     )
+                    // Track Inversion FVG (IFVG) if a candle decisively closed below the bullish gap
+                    val invIdx = (i + 1 until candles.size).firstOrNull { candles[it].close < c1.high }
+                    if (invIdx != null) {
+                        val (invStatus, invPct) = evaluateFvgMitigation(candles, invIdx + 1, c3.low, c1.high, false)
+                        if (invStatus != MitigationStatus.MITIGATED) {
+                            out.add(
+                                FvgZone(
+                                    id = "IFVG_S_${symbol}_${timeframe}_${c2.openTimeMs}",
+                                    direction = MarketBias.BEARISH,
+                                    formationIndex = invIdx,
+                                    timestampMs = candles[invIdx].openTimeMs,
+                                    timeframe = timeframe,
+                                    upper = c3.low,
+                                    lower = c1.high,
+                                    mitigation = invStatus,
+                                    mitigationPercent = invPct,
+                                    isInversion = true
+                                )
+                            )
+                        }
+                    }
                 }
             }
             // Bearish FVG: c1.low > c3.high
             if (c1.low > c3.high && c2.close < c1.low) {
-                val gapPct = ((c1.low - c3.high) / c2.close) * 100.0
-                if (gapPct >= minGapPct) {
+                val gap = c1.low - c3.high
+                val gapPct = (gap / c2.close) * 100.0
+                val atrOk = localAtr <= 0.0 || gap >= localAtr * 0.12
+                if (gapPct >= minGapPct && atrOk) {
                     val (status, pct) = evaluateFvgMitigation(candles, i + 1, c1.low, c3.high, false)
                     out.add(
                         FvgZone(
@@ -324,6 +354,27 @@ object SmcEngine {
                             mitigationPercent = pct
                         )
                     )
+                    // Track Inversion FVG (IFVG) if a candle decisively closed above the bearish gap
+                    val invIdx = (i + 1 until candles.size).firstOrNull { candles[it].close > c1.low }
+                    if (invIdx != null) {
+                        val (invStatus, invPct) = evaluateFvgMitigation(candles, invIdx + 1, c1.low, c3.high, true)
+                        if (invStatus != MitigationStatus.MITIGATED) {
+                            out.add(
+                                FvgZone(
+                                    id = "IFVG_B_${symbol}_${timeframe}_${c2.openTimeMs}",
+                                    direction = MarketBias.BULLISH,
+                                    formationIndex = invIdx,
+                                    timestampMs = candles[invIdx].openTimeMs,
+                                    timeframe = timeframe,
+                                    upper = c1.low,
+                                    lower = c3.high,
+                                    mitigation = invStatus,
+                                    mitigationPercent = invPct,
+                                    isInversion = true
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -368,6 +419,7 @@ object SmcEngine {
         candles: List<Candle>,
         swings: List<SwingPoint>,
         tier: StructureTier,
+        rightBars: Int,
         symbol: String,
         timeframe: String,
         method: BreakMethod,
@@ -381,17 +433,27 @@ object SmcEngine {
         var trend: MarketBias = MarketBias.UNCLEAR
         var activeHigh: SwingPoint? = null
         var activeLow: SwingPoint? = null
-        var brokenHighIds = mutableSetOf<Int>()
-        var brokenLowIds = mutableSetOf<Int>()
+        val brokenHighIds = mutableSetOf<Int>()
+        val brokenLowIds = mutableSetOf<Int>()
         val displacementIndices = displacements.map { it.candleIndex }.toSet()
 
         var swingPtr = 0
         for (i in candles.indices) {
-            while (swingPtr < confirmed.size && confirmed[swingPtr].index < i) {
+            while (swingPtr < confirmed.size && (confirmed[swingPtr].index + rightBars) <= i) {
                 val s = confirmed[swingPtr]
-                // Avoid marking swing available before its right-confirmation candles closed (zero look-ahead)
-                if (s.type == SwingType.HIGH) activeHigh = s
-                if (s.type == SwingType.LOW) activeLow = s
+                // Zero look-ahead: swing becomes structurally actionable only after its right confirmation bars close
+                if (s.type == SwingType.HIGH) {
+                    val curH = activeHigh
+                    if (curH == null || curH.index in brokenHighIds || trend == MarketBias.BEARISH || s.price >= curH.price) {
+                        activeHigh = s
+                    }
+                }
+                if (s.type == SwingType.LOW) {
+                    val curL = activeLow
+                    if (curL == null || curL.index in brokenLowIds || trend == MarketBias.BULLISH || s.price <= curL.price) {
+                        activeLow = s
+                    }
+                }
                 swingPtr++
             }
 
@@ -482,7 +544,8 @@ object SmcEngine {
     private fun detectOrderBlocks(
         candles: List<Candle>,
         events: List<StructureEvent>,
-        timeframe: String
+        timeframe: String,
+        externalSwings: List<SwingPoint>
     ): List<OrderBlock> {
         val out = mutableListOf<OrderBlock>()
         val relevantBreaks = events.filter { it.tier == StructureTier.EXTERNAL && (it.hasDisplacement || it.supportedByFvg) }
@@ -507,15 +570,39 @@ object SmcEngine {
             if (originIdx >= 0) {
                 val origin = candles[originIdx]
                 var mitigated = MitigationStatus.UNMITIGATED
+                var tapCount = 0
+                var inZone = false
                 for (k in (ev.breakCandleIndex + 1) until candles.size) {
                     val c = candles[k]
                     if (ev.direction == MarketBias.BULLISH) {
                         if (c.close < origin.low) { mitigated = MitigationStatus.MITIGATED; break }
-                        if (c.low <= origin.high) mitigated = MitigationStatus.PARTIAL
+                        val touches = c.low <= origin.high
+                        if (touches && !inZone) {
+                            tapCount++
+                            mitigated = MitigationStatus.PARTIAL
+                        }
+                        inZone = touches
                     } else {
                         if (c.close > origin.high) { mitigated = MitigationStatus.MITIGATED; break }
-                        if (c.high >= origin.low) mitigated = MitigationStatus.PARTIAL
+                        val touches = c.high >= origin.low
+                        if (touches && !inZone) {
+                            tapCount++
+                            mitigated = MitigationStatus.PARTIAL
+                        }
+                        inZone = touches
                     }
+                }
+                // Exhausted OBs tapped 3+ times without expansion are treated as mitigated/weakened
+                if (tapCount >= 3 && mitigated == MitigationStatus.PARTIAL) {
+                    mitigated = MitigationStatus.MITIGATED
+                }
+                val priorWindowStart = (originIdx - 2).coerceAtLeast(0)
+                val sweptLiquidity = if (ev.direction == MarketBias.BULLISH) {
+                    val minLow = candles.subList(priorWindowStart, originIdx + 1).minOf { it.low }
+                    externalSwings.any { it.confirmed && it.type == SwingType.LOW && it.index < priorWindowStart && minLow < it.price }
+                } else {
+                    val maxHigh = candles.subList(priorWindowStart, originIdx + 1).maxOf { it.high }
+                    externalSwings.any { it.confirmed && it.type == SwingType.HIGH && it.index < priorWindowStart && maxHigh > it.price }
                 }
                 out.add(
                     OrderBlock(
@@ -528,7 +615,9 @@ object SmcEngine {
                         lower = origin.low,
                         relatedBreakId = ev.id,
                         relatedBreakLabel = "${ev.direction.label} ${ev.type.label}",
-                        mitigation = mitigated
+                        mitigation = mitigated,
+                        tapCount = tapCount,
+                        sweptLiquidity = sweptLiquidity
                     )
                 )
             }
@@ -540,12 +629,22 @@ object SmcEngine {
         candles: List<Candle>,
         swings: List<SwingPoint>,
         tolerancePct: Double,
-        symbol: String
+        symbol: String,
+        atrValue: Double = 0.0,
+        sessionLevels: SessionLevelSet? = null
     ): List<LiquidityLevel> {
         val confirmed = swings.filter { it.confirmed }
         val highs = confirmed.filter { it.type == SwingType.HIGH }
         val lows = confirmed.filter { it.type == SwingType.LOW }
         val out = mutableListOf<LiquidityLevel>()
+        val latestTs = candles.lastOrNull()?.openTimeMs ?: 0L
+
+        fun levelsEqual(a: Double, b: Double): Boolean {
+            if (atrValue > 0.0) {
+                return abs(a - b) <= atrValue * 0.20
+            }
+            return (abs(a - b) / a.coerceAtLeast(1e-9) * 100.0) <= tolerancePct
+        }
 
         // Equal highs (BSL)
         val usedHighs = mutableSetOf<Int>()
@@ -554,8 +653,7 @@ object SmcEngine {
             val group = mutableListOf(highs[i])
             for (j in i + 1 until highs.size) {
                 if (j in usedHighs) continue
-                val diffPct = abs(highs[j].price - highs[i].price) / highs[i].price * 100.0
-                if (diffPct <= tolerancePct) {
+                if (levelsEqual(highs[i].price, highs[j].price)) {
                     group.add(highs[j])
                     usedHighs.add(j)
                 }
@@ -599,8 +697,7 @@ object SmcEngine {
             val group = mutableListOf(lows[i])
             for (j in i + 1 until lows.size) {
                 if (j in usedLows) continue
-                val diffPct = abs(lows[j].price - lows[i].price) / lows[i].price * 100.0
-                if (diffPct <= tolerancePct) {
+                if (levelsEqual(lows[i].price, lows[j].price)) {
                     group.add(lows[j])
                     usedLows.add(j)
                 }
@@ -636,6 +733,40 @@ object SmcEngine {
                 )
             )
         }
+
+        // Wire institutional session & HTF reference liquidity (PDH/PDL/PWH/PWL/Asian/London)
+        if (sessionLevels != null && latestTs > 0L) {
+            val refTs = (candles.size - 15).coerceAtLeast(0).let { candles[it].openTimeMs }
+            val lastPrice = candles.last().close
+            fun addSessionLevel(id: String, side: LiquiditySide, price: Double?, label: String) {
+                if (price == null || price <= 0.0) return
+                val swept = if (side == LiquiditySide.BUY_SIDE) {
+                    candles.takeLast(12).any { it.high > price } && lastPrice < price
+                } else {
+                    candles.takeLast(12).any { it.low < price } && lastPrice > price
+                }
+                out.add(
+                    LiquidityLevel(
+                        id = "${id}_$symbol",
+                        side = side,
+                        price = price,
+                        label = label,
+                        timestampMs = refTs,
+                        equalCount = 1,
+                        swept = swept
+                    )
+                )
+            }
+            addSessionLevel("PDH", LiquiditySide.BUY_SIDE, sessionLevels.previousDayHigh, "PDH (BSL)")
+            addSessionLevel("PDL", LiquiditySide.SELL_SIDE, sessionLevels.previousDayLow, "PDL (SSL)")
+            addSessionLevel("PWH", LiquiditySide.BUY_SIDE, sessionLevels.previousWeekHigh, "PWH (BSL)")
+            addSessionLevel("PWL", LiquiditySide.SELL_SIDE, sessionLevels.previousWeekLow, "PWL (SSL)")
+            addSessionLevel("ASH", LiquiditySide.BUY_SIDE, sessionLevels.asianHigh, "Asian High (BSL)")
+            addSessionLevel("ASL", LiquiditySide.SELL_SIDE, sessionLevels.asianLow, "Asian Low (SSL)")
+            addSessionLevel("LDH", LiquiditySide.BUY_SIDE, sessionLevels.londonHigh, "London High (BSL)")
+            addSessionLevel("LDL", LiquiditySide.SELL_SIDE, sessionLevels.londonLow, "London Low (SSL)")
+        }
+
         return out.sortedByDescending { it.timestampMs }
     }
 
@@ -756,65 +887,185 @@ object SmcEngine {
         }
     }
 
-    private fun detectRejectionBlocks(candles: List<Candle>, timeframe: String): List<com.example.data.model.RejectionBlock> {
+    private fun computeActiveDealingRange(
+        closedCandles: List<Candle>,
+        externalSwings: List<SwingPoint>,
+        extEvents: List<StructureEvent>,
+        currentPrice: Double,
+        bias: MarketBias
+    ): PremiumDiscountRange? {
+        val lastExt = extEvents.lastOrNull()
+        val confirmedHighs = externalSwings.filter { it.type == SwingType.HIGH && it.confirmed }
+        val confirmedLows = externalSwings.filter { it.type == SwingType.LOW && it.confirmed }
+
+        if (lastExt != null && closedCandles.isNotEmpty()) {
+            val impulseEnd = (closedCandles.size - 1).coerceAtLeast(lastExt.breakCandleIndex)
+            if (bias == MarketBias.BULLISH) {
+                val originLow = confirmedLows.lastOrNull { it.index <= lastExt.breakCandleIndex }
+                if (originLow != null) {
+                    val impulseHighSlice = closedCandles.subList(originLow.index.coerceAtLeast(0), impulseEnd + 1)
+                    val peakCandle = impulseHighSlice.maxByOrNull { it.high }
+                    if (peakCandle != null && peakCandle.high > originLow.price) {
+                        return PremiumDiscountRange(
+                            swingHigh = peakCandle.high,
+                            swingLow = originLow.price,
+                            highTimeMs = peakCandle.openTimeMs,
+                            lowTimeMs = originLow.timestampMs,
+                            currentPrice = currentPrice,
+                            tier = StructureTier.EXTERNAL
+                        )
+                    }
+                }
+            } else if (bias == MarketBias.BEARISH) {
+                val originHigh = confirmedHighs.lastOrNull { it.index <= lastExt.breakCandleIndex }
+                if (originHigh != null) {
+                    val impulseLowSlice = closedCandles.subList(originHigh.index.coerceAtLeast(0), impulseEnd + 1)
+                    val troughCandle = impulseLowSlice.minByOrNull { it.low }
+                    if (troughCandle != null && originHigh.price > troughCandle.low) {
+                        return PremiumDiscountRange(
+                            swingHigh = originHigh.price,
+                            swingLow = troughCandle.low,
+                            highTimeMs = originHigh.timestampMs,
+                            lowTimeMs = troughCandle.openTimeMs,
+                            currentPrice = currentPrice,
+                            tier = StructureTier.EXTERNAL
+                        )
+                    }
+                }
+            }
+        }
+
+        val lastHigh = confirmedHighs.lastOrNull()
+        val lastLow = confirmedLows.lastOrNull()
+        return if (lastHigh != null && lastLow != null && lastHigh.price > lastLow.price) {
+            PremiumDiscountRange(
+                swingHigh = lastHigh.price,
+                swingLow = lastLow.price,
+                highTimeMs = lastHigh.timestampMs,
+                lowTimeMs = lastLow.timestampMs,
+                currentPrice = currentPrice,
+                tier = StructureTier.EXTERNAL
+            )
+        } else null
+    }
+
+    private fun detectRejectionBlocks(
+        candles: List<Candle>,
+        timeframe: String,
+        atrSeries: List<Double> = emptyList(),
+        externalSwings: List<SwingPoint> = emptyList()
+    ): List<com.example.data.model.RejectionBlock> {
         val out = mutableListOf<com.example.data.model.RejectionBlock>()
+        val swingHighIdx = externalSwings.filter { it.confirmed && it.type == SwingType.HIGH }.map { it.index }.toSet()
+        val swingLowIdx = externalSwings.filter { it.confirmed && it.type == SwingType.LOW }.map { it.index }.toSet()
         for (i in 2 until candles.size) {
             val c = candles[i]
             val range = c.totalRange
             if (range <= 0) continue
+            val localAtr = atrSeries.getOrNull(i) ?: range
+            if (localAtr > 0.0 && range < localAtr * 0.70) continue
+
             val upperWick = c.high - maxOf(c.open, c.close)
             val lowerWick = minOf(c.open, c.close) - c.low
-            if (upperWick / range >= 0.55) {
-                out.add(
-                    com.example.data.model.RejectionBlock(
-                        id = "RB_B_${c.openTimeMs}",
-                        direction = MarketBias.BEARISH,
-                        originIndex = i,
-                        timestampMs = c.openTimeMs,
-                        timeframe = timeframe,
-                        upper = c.high,
-                        lower = maxOf(c.open, c.close),
-                        wickRatio = upperWick / range,
-                        mitigation = MitigationStatus.UNMITIGATED
+            val atSwingHigh = (i - 1..i + 1).any { it in swingHighIdx } || c.high > maxOf(candles[i - 1].high, candles[i - 2].high)
+            val atSwingLow = (i - 1..i + 1).any { it in swingLowIdx } || c.low < minOf(candles[i - 1].low, candles[i - 2].low)
+
+            if (upperWick / range >= 0.55 && atSwingHigh) {
+                val rbUpper = c.high
+                val rbLower = maxOf(c.open, c.close)
+                var mitigation = MitigationStatus.UNMITIGATED
+                for (k in (i + 1) until candles.size) {
+                    val next = candles[k]
+                    if (next.close > rbUpper) { mitigation = MitigationStatus.MITIGATED; break }
+                    if (next.high >= rbLower) mitigation = MitigationStatus.PARTIAL
+                }
+                if (mitigation != MitigationStatus.MITIGATED) {
+                    out.add(
+                        com.example.data.model.RejectionBlock(
+                            id = "RB_B_${c.openTimeMs}",
+                            direction = MarketBias.BEARISH,
+                            originIndex = i,
+                            timestampMs = c.openTimeMs,
+                            timeframe = timeframe,
+                            upper = rbUpper,
+                            lower = rbLower,
+                            wickRatio = upperWick / range,
+                            mitigation = mitigation
+                        )
                     )
-                )
-            } else if (lowerWick / range >= 0.55) {
-                out.add(
-                    com.example.data.model.RejectionBlock(
-                        id = "RB_U_${c.openTimeMs}",
-                        direction = MarketBias.BULLISH,
-                        originIndex = i,
-                        timestampMs = c.openTimeMs,
-                        timeframe = timeframe,
-                        upper = minOf(c.open, c.close),
-                        lower = c.low,
-                        wickRatio = lowerWick / range,
-                        mitigation = MitigationStatus.UNMITIGATED
+                }
+            } else if (lowerWick / range >= 0.55 && atSwingLow) {
+                val rbUpper = minOf(c.open, c.close)
+                val rbLower = c.low
+                var mitigation = MitigationStatus.UNMITIGATED
+                for (k in (i + 1) until candles.size) {
+                    val next = candles[k]
+                    if (next.close < rbLower) { mitigation = MitigationStatus.MITIGATED; break }
+                    if (next.low <= rbUpper) mitigation = MitigationStatus.PARTIAL
+                }
+                if (mitigation != MitigationStatus.MITIGATED) {
+                    out.add(
+                        com.example.data.model.RejectionBlock(
+                            id = "RB_U_${c.openTimeMs}",
+                            direction = MarketBias.BULLISH,
+                            originIndex = i,
+                            timestampMs = c.openTimeMs,
+                            timeframe = timeframe,
+                            upper = rbUpper,
+                            lower = rbLower,
+                            wickRatio = lowerWick / range,
+                            mitigation = mitigation
+                        )
                     )
-                )
+                }
             }
         }
-        return out.takeLast(10)
+        return out.takeLast(6)
     }
 
-    private fun detectBreakerBlocks(candles: List<Candle>, orderBlocks: List<OrderBlock>, timeframe: String): List<com.example.data.model.BreakerBlock> {
+    private fun detectBreakerBlocks(
+        candles: List<Candle>,
+        orderBlocks: List<OrderBlock>,
+        events: List<StructureEvent>,
+        timeframe: String
+    ): List<com.example.data.model.BreakerBlock> {
         val out = mutableListOf<com.example.data.model.BreakerBlock>()
         for (ob in orderBlocks) {
-            if (ob.mitigation == MitigationStatus.MITIGATED) {
-                val dir = if (ob.direction == MarketBias.BULLISH) MarketBias.BEARISH else MarketBias.BULLISH
-                out.add(
-                    com.example.data.model.BreakerBlock(
-                        id = "BB_${ob.id}",
-                        direction = dir,
-                        originIndex = ob.originIndex,
-                        timestampMs = ob.timestampMs,
-                        timeframe = timeframe,
-                        upper = ob.upper,
-                        lower = ob.lower,
-                        mitigation = MitigationStatus.UNMITIGATED
-                    )
-                )
+            if (ob.mitigation != MitigationStatus.MITIGATED) continue
+            val flippedDir = if (ob.direction == MarketBias.BULLISH) MarketBias.BEARISH else MarketBias.BULLISH
+            // Real institutional Breaker requires an opposite displacement break (CHOCH/MSS/BOS) through the failed OB
+            val failBreak = events.firstOrNull { ev ->
+                ev.direction == flippedDir &&
+                    ev.hasDisplacement &&
+                    ev.breakCandleIndex > ob.originIndex &&
+                    ((flippedDir == MarketBias.BEARISH && ev.breakPrice < ob.lower) ||
+                        (flippedDir == MarketBias.BULLISH && ev.breakPrice > ob.upper))
+            } ?: continue
+
+            var mitigation = MitigationStatus.UNMITIGATED
+            for (k in (failBreak.breakCandleIndex + 1) until candles.size) {
+                val c = candles[k]
+                if (flippedDir == MarketBias.BULLISH) {
+                    if (c.close < ob.lower) { mitigation = MitigationStatus.MITIGATED; break }
+                    if (c.low <= ob.upper) mitigation = MitigationStatus.PARTIAL
+                } else {
+                    if (c.close > ob.upper) { mitigation = MitigationStatus.MITIGATED; break }
+                    if (c.high >= ob.lower) mitigation = MitigationStatus.PARTIAL
+                }
             }
+            out.add(
+                com.example.data.model.BreakerBlock(
+                    id = "BB_${ob.id}",
+                    direction = flippedDir,
+                    originIndex = ob.originIndex,
+                    timestampMs = ob.timestampMs,
+                    timeframe = timeframe,
+                    upper = ob.upper,
+                    lower = ob.lower,
+                    mitigation = mitigation,
+                    sweptBeforeBreak = ob.sweptLiquidity
+                )
+            )
         }
         return out.takeLast(8)
     }

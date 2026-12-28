@@ -44,16 +44,21 @@ fun getAppCheckStatus(): AppCheckStatus = currentStatus
 
 /**
  * On-demand diagnostic check for physical devices without Logcat access.
- * Calls getAppCheckToken(false) once and reports success or the exact Firebase attestation error.
+ * Forces an App Check token check and decodes any dummy error payload returned by Firebase App Check.
  */
 fun verifyAppCheckToken(onResult: (ok: Boolean, message: String) -> Unit) {
     try {
         val status = currentStatus
         FirebaseAppCheck.getInstance()
-            .getAppCheckToken(false)
+            .getAppCheckToken(true)
             .addOnSuccessListener { token ->
-                val remainingSec = ((token.expireTimeMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-                onResult(true, "${status.mode.label} token issued (valid ~${remainingSec}s).")
+                val embeddedErr = extractDummyTokenError(token.token)
+                if (embeddedErr != null) {
+                    onResult(false, "${status.mode.label} attestation error: $embeddedErr")
+                } else {
+                    val remainingSec = ((token.expireTimeMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                    onResult(true, "${status.mode.label} token issued (valid ~${remainingSec}s).")
+                }
             }
             .addOnFailureListener { e ->
                 val msg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
@@ -61,6 +66,37 @@ fun verifyAppCheckToken(onResult: (ok: Boolean, message: String) -> Unit) {
             }
     } catch (e: Exception) {
         onResult(false, e.localizedMessage ?: "App Check verification error.")
+    }
+}
+
+suspend fun diagnoseAppCheckFailure(): String? = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+    kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        verifyAppCheckToken { ok, message ->
+            if (cont.isActive) {
+                cont.resumeWith(
+                    Result.success(
+                        if (ok) "$message Server rejected token (check reCAPTCHA Enterprise key / App Check project binding)."
+                        else message
+                    )
+                )
+            }
+        }
+    }
+}
+
+internal fun extractDummyTokenError(rawToken: String?): String? {
+    if (rawToken.isNullOrBlank()) return "Empty App Check token."
+    val parts = rawToken.split('.')
+    if (parts.size == 3) return null // Valid 3-segment signed JWT
+    return try {
+        val decoded = String(
+            android.util.Base64.decode(parts[0], android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING),
+            Charsets.UTF_8
+        )
+        val obj = org.json.JSONObject(decoded)
+        obj.optString("error").takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
     }
 }
 

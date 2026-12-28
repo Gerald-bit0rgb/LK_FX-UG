@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -212,12 +214,19 @@ fun CalendarAndNewsScreen(
 ) {
     val context = LocalContext.current
     var highImpactOnly by remember { mutableStateOf(true) }
+    var selectedPairOnly by remember { mutableStateOf(false) }
+    val pairCurrencies = remember(state.selectedSymbol) {
+        com.example.domain.engine.TradeLifecycleEngine.currenciesForSymbol(state.selectedSymbol)
+    }
     val now = System.currentTimeMillis()
-    val filteredCalendar = remember(state.calendarEvents, highImpactOnly) {
-        val base = if (highImpactOnly) {
+    val filteredCalendar = remember(state.calendarEvents, highImpactOnly, selectedPairOnly, pairCurrencies) {
+        val byImpact = if (highImpactOnly) {
             state.calendarEvents.filter { it.impact.equals("High", ignoreCase = true) }
         } else state.calendarEvents
-        base.filter { it.timestampMs >= now - 6 * 3_600_000L }.take(30)
+        val byPair = if (selectedPairOnly && pairCurrencies.isNotEmpty()) {
+            byImpact.filter { it.country.uppercase() in pairCurrencies || it.country.equals("ALL", ignoreCase = true) }
+        } else byImpact
+        byPair.filter { it.timestampMs >= now - 6 * 3_600_000L }.take(30)
     }
 
     LazyColumn(
@@ -236,7 +245,10 @@ fun CalendarAndNewsScreen(
                 }
             )
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 FilterChip(
                     selected = highImpactOnly,
                     onClick = { highImpactOnly = true },
@@ -249,6 +261,14 @@ fun CalendarAndNewsScreen(
                     label = { Text("All Events") },
                     modifier = Modifier.height(48.dp)
                 )
+                if (pairCurrencies.isNotEmpty()) {
+                    FilterChip(
+                        selected = selectedPairOnly,
+                        onClick = { selectedPairOnly = !selectedPairOnly },
+                        label = { Text("${state.selectedSymbol} (${pairCurrencies.joinToString("/")})") },
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
             }
         }
         when {
@@ -366,6 +386,7 @@ fun AlertsAndNotificationsScreen(
     alertsState: DataUiState<List<PriceAlert>>,
     notificationsState: DataUiState<List<AppNotification>>,
     tzId: String,
+    sessionLevelsBySymbol: Map<String, com.example.data.model.SessionLevelSet> = emptyMap(),
     onAddAlert: (PriceAlert) -> Unit,
     onToggleAlert: (PriceAlert) -> Unit,
     onDeleteAlert: (String) -> Unit,
@@ -375,6 +396,7 @@ fun AlertsAndNotificationsScreen(
     onClearReadNotifs: () -> Unit = {}
 ) {
     var showCreate by remember { mutableStateOf(false) }
+    var alertFilter by remember { mutableStateOf("ALL") }
     val notifsList = (notificationsState as? DataUiState.Success)?.data.orEmpty()
     val hasUnread = notifsList.any { it.unread }
     val hasRead = notifsList.any { !it.unread }
@@ -385,7 +407,7 @@ fun AlertsAndNotificationsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            SectionHeader("Price Alerts", "In-app live monitoring while terminal is active")
+            SectionHeader("Price Alerts", "Live crossing, % volatility & PDH/PDL/Session sweep monitoring")
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = { showCreate = true },
@@ -406,15 +428,53 @@ fun AlertsAndNotificationsScreen(
                         EmptyStateView(
                             icon = Icons.Outlined.NotificationsActive,
                             title = "No alerts configured",
-                            message = "Create crossing above/below alerts synced to your account."
+                            message = "Create crossing, % move, or PDH/PDL/Session High/Low sweep alerts."
                         )
                     }
                 } else {
-                    items(alertsState.data, key = { it.id }) { a ->
+                    val activeCount = alertsState.data.count { it.status == "ACTIVE" }
+                    val trigCount = alertsState.data.count { it.status == "TRIGGERED" }
+                    val shownAlerts = when (alertFilter) {
+                        "ACTIVE" -> alertsState.data.filter { it.status == "ACTIVE" }
+                        "TRIGGERED" -> alertsState.data.filter { it.status == "TRIGGERED" }
+                        else -> alertsState.data
+                    }
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = alertFilter == "ALL",
+                                onClick = { alertFilter = "ALL" },
+                                label = { Text("All (${alertsState.data.size})") },
+                                modifier = Modifier.height(48.dp)
+                            )
+                            FilterChip(
+                                selected = alertFilter == "ACTIVE",
+                                onClick = { alertFilter = "ACTIVE" },
+                                label = { Text("Active ($activeCount)") },
+                                modifier = Modifier.height(48.dp)
+                            )
+                            FilterChip(
+                                selected = alertFilter == "TRIGGERED",
+                                onClick = { alertFilter = "TRIGGERED" },
+                                label = { Text("Triggered ($trigCount)") },
+                                modifier = Modifier.height(48.dp)
+                            )
+                        }
+                    }
+                    items(shownAlerts, key = { it.id }) { a ->
+                        val targetLabel = when (a.condition) {
+                            "PCT_MOVE" -> "${String.format(java.util.Locale.US, "%.2f", a.targetValue)}%"
+                            "PDH", "PDL", "SESSION_HIGH", "SESSION_LOW" ->
+                                if (a.targetValue > 0.0) FormatUtils.formatPrice(a.targetValue, a.symbol) else "Dynamic Level"
+                            else -> FormatUtils.formatPrice(a.targetValue, a.symbol)
+                        }
                         TerminalCard {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("${a.symbol} · ${a.condition.replace("_", " ")} ${FormatUtils.formatPrice(a.targetValue, a.symbol)}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                                    Text("${a.symbol} · ${a.condition.replace("_", " ")} ($targetLabel)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                                     if (a.note.isNotBlank()) Text(a.note, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                                 }
                                 StatusPill(
@@ -499,37 +559,114 @@ fun AlertsAndNotificationsScreen(
     }
 
     if (showCreate) {
-        CreateAlertDialog(defaultSymbol, onDismiss = { showCreate = false }) {
+        CreateAlertDialog(
+            defaultSymbol = defaultSymbol,
+            sessionLevelsBySymbol = sessionLevelsBySymbol,
+            onDismiss = { showCreate = false }
+        ) {
             onAddAlert(it)
             showCreate = false
         }
     }
 }
 
+private val ALERT_CONDITIONS = listOf(
+    "CROSS_ABOVE" to "Above",
+    "CROSS_BELOW" to "Below",
+    "PCT_MOVE" to "% Move",
+    "PDH" to "PDH",
+    "PDL" to "PDL",
+    "SESSION_HIGH" to "Sess High",
+    "SESSION_LOW" to "Sess Low"
+)
+
 @Composable
-private fun CreateAlertDialog(defaultSymbol: String, onDismiss: () -> Unit, onCreate: (PriceAlert) -> Unit) {
+private fun CreateAlertDialog(
+    defaultSymbol: String,
+    sessionLevelsBySymbol: Map<String, com.example.data.model.SessionLevelSet> = emptyMap(),
+    onDismiss: () -> Unit,
+    onCreate: (PriceAlert) -> Unit
+) {
     var symbol by remember { mutableStateOf(defaultSymbol) }
     var condition by remember { mutableStateOf("CROSS_ABOVE") }
     var price by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    val symSessions = sessionLevelsBySymbol[symbol.trim().uppercase()]
+
+    val autoDynamicLevel: Double? = when (condition) {
+        "PDH" -> symSessions?.previousDayHigh
+        "PDL" -> symSessions?.previousDayLow
+        "SESSION_HIGH" -> listOfNotNull(symSessions?.newYorkHigh, symSessions?.londonHigh, symSessions?.asianHigh).maxOrNull()
+        "SESSION_LOW" -> listOfNotNull(symSessions?.newYorkLow, symSessions?.londonLow, symSessions?.asianLow).minOrNull()
+        else -> null
+    }
+    val isDynamicCondition = condition in setOf("PDH", "PDL", "SESSION_HIGH", "SESSION_LOW")
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New Price Alert") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = symbol, onValueChange = { symbol = it.uppercase() }, label = { Text("Symbol") })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = condition == "CROSS_ABOVE", onClick = { condition = "CROSS_ABOVE" }, label = { Text("Above") }, modifier = Modifier.height(48.dp))
-                    FilterChip(selected = condition == "CROSS_BELOW", onClick = { condition = "CROSS_BELOW" }, label = { Text("Below") }, modifier = Modifier.height(48.dp))
+                OutlinedTextField(value = symbol, onValueChange = { symbol = it.uppercase() }, label = { Text("Symbol") }, modifier = Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ALERT_CONDITIONS.forEach { (code, label) ->
+                        FilterChip(
+                            selected = condition == code,
+                            onClick = {
+                                condition = code
+                                if (code == "PCT_MOVE" && price.isBlank()) price = "1.5"
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
                 }
-                OutlinedTextField(value = price, onValueChange = { price = it }, label = { Text("Target Price") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Note (optional)") })
+                if (isDynamicCondition) {
+                    Text(
+                        text = autoDynamicLevel?.let {
+                            "Tracks live ${condition.replace("_", " ")} (current: ${FormatUtils.formatPrice(it, symbol)}). Leave target blank to auto-track."
+                        } ?: "Tracks live ${condition.replace("_", " ")} once candles load, or enter fallback price below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CyanInfo
+                    )
+                }
+                OutlinedTextField(
+                    value = price,
+                    onValueChange = { price = it },
+                    label = {
+                        Text(
+                            when (condition) {
+                                "PCT_MOVE" -> "24h Move Threshold (%)"
+                                "PDH", "PDL", "SESSION_HIGH", "SESSION_LOW" -> "Fallback Price (optional)"
+                                else -> "Target Price"
+                            }
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Note (optional)") }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             Button(onClick = {
-                val p = price.toDoubleOrNull() ?: return@Button
-                onCreate(PriceAlert(symbol = symbol.ifBlank { defaultSymbol }, condition = condition, targetValue = p, note = note))
+                val parsed = price.replace(",", "").toDoubleOrNull()
+                val target = when {
+                    isDynamicCondition -> parsed ?: autoDynamicLevel ?: 0.0
+                    parsed != null && parsed > 0.0 -> parsed
+                    else -> return@Button
+                }
+                onCreate(
+                    PriceAlert(
+                        symbol = symbol.ifBlank { defaultSymbol }.trim().uppercase(),
+                        condition = condition,
+                        targetValue = target,
+                        note = note
+                    )
+                )
             }) { Text("Create") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

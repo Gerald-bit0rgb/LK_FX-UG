@@ -603,6 +603,7 @@ fun QuickPriceAlertDialog(
     livePrice: Double?,
     plan: TradePlan?,
     timeframeCode: String,
+    sessionLevels: com.example.data.model.SessionLevelSet? = null,
     onDismiss: () -> Unit,
     onCreate: (PriceAlert) -> Unit
 ) {
@@ -619,12 +620,11 @@ fun QuickPriceAlertDialog(
     var note by remember(symbol, plan) {
         mutableStateOf(if (plan != null) "${if (plan.direction == MarketBias.BULLISH) "BUY" else "SELL"} setup level" else "")
     }
+    val isDynamicCondition = condition in setOf("PDH", "PDL", "SESSION_HIGH", "SESSION_LOW")
 
-    fun selectPreset(price: Double, label: String) {
+    fun selectPreset(price: Double, label: String, condOverride: String? = null) {
         targetText = FormatUtils.formatPrice(price, symbol)
-        if (livePrice != null) {
-            condition = if (price < livePrice) "CROSS_BELOW" else "CROSS_ABOVE"
-        }
+        condition = condOverride ?: if (livePrice != null && price < livePrice) "CROSS_BELOW" else "CROSS_ABOVE"
         note = "$symbol $label"
     }
 
@@ -640,7 +640,7 @@ fun QuickPriceAlertDialog(
                         color = TextSecondary
                     )
                 }
-                if (plan != null) {
+                if (plan != null || sessionLevels?.previousDayHigh != null || sessionLevels?.previousDayLow != null) {
                     Text("Tap a level preset:", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
                     Row(
                         modifier = Modifier
@@ -648,38 +648,68 @@ fun QuickPriceAlertDialog(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        OutlinedButton(onClick = { selectPreset(plan.entryMid, "Entry") }, modifier = Modifier.height(48.dp)) {
-                            Text("Entry")
+                        if (plan != null) {
+                            OutlinedButton(onClick = { selectPreset(plan.entryMid, "Entry") }, modifier = Modifier.height(48.dp)) {
+                                Text("Entry")
+                            }
+                            OutlinedButton(onClick = { selectPreset(plan.stopLoss, "Stop Loss") }, modifier = Modifier.height(48.dp)) {
+                                Text("SL")
+                            }
+                            OutlinedButton(onClick = { selectPreset(plan.takeProfit1, "TP1") }, modifier = Modifier.height(48.dp)) {
+                                Text("TP1")
+                            }
+                            OutlinedButton(onClick = { selectPreset(plan.takeProfit2, "TP2") }, modifier = Modifier.height(48.dp)) {
+                                Text("TP2")
+                            }
                         }
-                        OutlinedButton(onClick = { selectPreset(plan.stopLoss, "Stop Loss") }, modifier = Modifier.height(48.dp)) {
-                            Text("SL")
+                        sessionLevels?.previousDayHigh?.let { pdh ->
+                            OutlinedButton(onClick = { selectPreset(pdh, "PDH Sweep", "PDH") }, modifier = Modifier.height(48.dp)) {
+                                Text("PDH")
+                            }
                         }
-                        OutlinedButton(onClick = { selectPreset(plan.takeProfit1, "TP1") }, modifier = Modifier.height(48.dp)) {
-                            Text("TP1")
-                        }
-                        OutlinedButton(onClick = { selectPreset(plan.takeProfit2, "TP2") }, modifier = Modifier.height(48.dp)) {
-                            Text("TP2")
+                        sessionLevels?.previousDayLow?.let { pdl ->
+                            OutlinedButton(onClick = { selectPreset(pdl, "PDL Sweep", "PDL") }, modifier = Modifier.height(48.dp)) {
+                                Text("PDL")
+                            }
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = condition == "CROSS_ABOVE",
-                        onClick = { condition = "CROSS_ABOVE" },
-                        label = { Text("Above") },
-                        modifier = Modifier.height(48.dp)
-                    )
-                    FilterChip(
-                        selected = condition == "CROSS_BELOW",
-                        onClick = { condition = "CROSS_BELOW" },
-                        label = { Text("Below") },
-                        modifier = Modifier.height(48.dp)
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "CROSS_ABOVE" to "Above",
+                        "CROSS_BELOW" to "Below",
+                        "PCT_MOVE" to "% Move",
+                        "PDH" to "PDH",
+                        "PDL" to "PDL",
+                        "SESSION_HIGH" to "Sess H",
+                        "SESSION_LOW" to "Sess L"
+                    ).forEach { (code, label) ->
+                        FilterChip(
+                            selected = condition == code,
+                            onClick = {
+                                condition = code
+                                if (code == "PCT_MOVE") targetText = "1.5"
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
                 }
                 OutlinedTextField(
                     value = targetText,
                     onValueChange = { targetText = it },
-                    label = { Text("Target Price") },
+                    label = {
+                        Text(
+                            when (condition) {
+                                "PCT_MOVE" -> "24h Move (%)"
+                                "PDH", "PDL", "SESSION_HIGH", "SESSION_LOW" -> "Level (auto-tracks if blank)"
+                                else -> "Target Price"
+                            }
+                        )
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -696,12 +726,17 @@ fun QuickPriceAlertDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val p = targetText.replace(",", "").toDoubleOrNull() ?: return@Button
+                    val parsed = targetText.replace(",", "").toDoubleOrNull()
+                    val target = when {
+                        isDynamicCondition -> parsed ?: 0.0
+                        parsed != null && parsed > 0.0 -> parsed
+                        else -> return@Button
+                    }
                     onCreate(
                         PriceAlert(
                             symbol = symbol,
                             condition = condition,
-                            targetValue = p,
+                            targetValue = target,
                             timeframe = timeframeCode,
                             note = note
                         )

@@ -30,11 +30,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -43,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -59,11 +64,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.core.FormatUtils
 import com.example.data.model.JournalTrade
 import com.example.data.model.MarketBias
@@ -187,6 +195,7 @@ fun JournalPerformanceScreen(
                     defaultRiskPct = defaultRiskPct,
                     defaultMinRr = defaultMinRr,
                     quotes = quotes,
+                    trades = trades,
                     prefill = riskPrefill,
                     onSaveRiskDefaults = onSaveRiskDefaults
                 )
@@ -196,6 +205,8 @@ fun JournalPerformanceScreen(
 
     if (showAddDialog) {
         AddTradeDialog(
+            openTrades = trades,
+            defaultBalance = defaultBalance,
             onDismiss = { showAddDialog = false },
             onSave = {
                 onAddTrade(it)
@@ -207,18 +218,34 @@ fun JournalPerformanceScreen(
     closingTrade?.let { trade ->
         CloseTradeDialog(
             trade = trade,
+            livePrice = quotes[trade.symbol]?.price,
+            quotes = quotes,
             onDismiss = { closingTrade = null },
-            onConfirmClose = { exitPx, reason, lessons ->
+            onConfirmClose = { exitPx, commissionFee, reason, lessons ->
                 val inst = SupportedInstruments.bySymbol(trade.symbol)
                 val contract = inst.contractSize ?: 1.0
                 val rate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes) ?: 1.0
-                val pnl = JournalAnalytics.calculatePnl(trade.direction, trade.entryPrice, exitPx, trade.positionSize, contract, rate)
+                val pnl = JournalAnalytics.calculatePnl(
+                    direction = trade.direction,
+                    entry = trade.entryPrice,
+                    exit = exitPx,
+                    size = trade.positionSize,
+                    contractSize = contract,
+                    quoteToUsdRate = rate,
+                    commission = commissionFee
+                )
                 val rMult = JournalAnalytics.calculateRMultiple(trade.direction, trade.entryPrice, trade.stopLoss, exitPx)
                 val status = when {
                     pnl == null -> "BREAKEVEN"
                     pnl > 0 -> "WIN"
                     pnl < 0 -> "LOSS"
                     else -> "BREAKEVEN"
+                }
+                val finalReason = if (commissionFee > 0.0) {
+                    val feeNote = "Fee -${FormatUtils.formatCurrency(kotlin.math.abs(commissionFee))}"
+                    if (reason.isBlank()) feeNote else "${reason.trim()} ($feeNote)"
+                } else {
+                    reason
                 }
                 onUpdateTrade(
                     trade.id,
@@ -227,7 +254,7 @@ fun JournalPerformanceScreen(
                         "actualPnl" to pnl,
                         "rMultiple" to rMult,
                         "status" to status,
-                        "exitReason" to reason,
+                        "exitReason" to finalReason,
                         "lessonsLearned" to lessons,
                         "exitTimeMs" to System.currentTimeMillis()
                     )
@@ -276,6 +303,32 @@ private fun JournalListTab(
     onAddClick: () -> Unit
 ) {
     var statusFilter by remember { mutableStateOf("ALL") }
+    var viewingScreenshot by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    viewingScreenshot?.let { (title, uri) ->
+        AlertDialog(
+            onDismissRequest = { viewingScreenshot = null },
+            title = { Text("$title · Chart Screenshot") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                ) {
+                    AsyncImage(
+                        model = uri,
+                        contentDescription = "Saved chart screenshot for $title",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewingScreenshot = null }) { Text("Close") }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -371,6 +424,17 @@ private fun JournalListTab(
                             if (t.setupNotes.isNotBlank()) {
                                 Text(t.setupNotes, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             }
+                            if (!t.screenshotUri.isNullOrBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = { viewingScreenshot = "${t.symbol} ${t.direction}" to t.screenshotUri },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Image, contentDescription = null, tint = CyanInfo, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("View Chart Screenshot")
+                                }
+                            }
                             if (t.status == "OPEN") {
                                 Spacer(Modifier.height(8.dp))
                                 val isAtBe = kotlin.math.abs(t.stopLoss - t.entryPrice) <= (t.entryPrice * 0.00005)
@@ -440,6 +504,23 @@ private fun PerformanceAnalyticsTab(perf: PerformanceSummary) {
                     MetricCell("Rules %", perf.rulesFollowedPct?.let { String.format(java.util.Locale.US, "%.0f%%", it) } ?: "N/A", Modifier.weight(1f))
                     MetricCell("Risk %", perf.riskFollowedPct?.let { String.format(java.util.Locale.US, "%.0f%%", it) } ?: "N/A", Modifier.weight(1f))
                 }
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricCell(
+                        "Expectancy $",
+                        perf.expectancyUsd?.let { FormatUtils.formatCurrency(it) } ?: "N/A",
+                        if ((perf.expectancyUsd ?: 0.0) >= 0.0) BullishGreen else BearishRed,
+                        Modifier.weight(1f)
+                    )
+                    MetricCell(
+                        "Expectancy R",
+                        perf.expectancyR?.let { String.format(java.util.Locale.US, "%+.2fR", it) } ?: "N/A",
+                        if ((perf.expectancyR ?: 0.0) >= 0.0) BullishGreen else BearishRed,
+                        Modifier.weight(1f)
+                    )
+                    MetricCell("Gross Win", FormatUtils.formatCurrency(perf.grossProfit), BullishGreen, Modifier.weight(1f))
+                    MetricCell("Gross Loss", FormatUtils.formatCurrency(-perf.grossLoss), BearishRed, Modifier.weight(1f))
+                }
             }
         }
 
@@ -481,27 +562,48 @@ private fun PerformanceAnalyticsTab(perf: PerformanceSummary) {
                 Text("No closed strategy records yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
         } else {
-            items(perf.strategyStats, key = { it.strategy }) { st ->
-                TerminalCard {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(st.strategy, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                        if (st.smallSampleWarning) {
-                            StatusPill("n=${st.totalTrades} low sample", AmberWarn, AmberContainer)
-                        } else {
-                            StatusPill("n=${st.totalTrades}", CyanInfo, CyanContainer)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCell("WR", String.format(java.util.Locale.US, "%.0f%%", st.winRate), Modifier.weight(1f))
-                        MetricCell("Net", FormatUtils.formatCurrency(st.netPnl), if (st.netPnl >= 0) BullishGreen else BearishRed, Modifier.weight(1f))
-                        MetricCell("PF", st.profitFactor?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "N/A", Modifier.weight(1f))
-                        MetricCell("Max DD", FormatUtils.formatCurrency(-st.maxDrawdown), BearishRed, Modifier.weight(1f))
-                    }
-                }
+            items(perf.strategyStats, key = { "strat_${it.strategy}" }) { st ->
+                GroupStatsCard(st)
             }
         }
+
+        if (perf.pairStats.isNotEmpty()) {
+            item { SectionHeader("Performance by Instrument", "Realized edge breakdown across traded pairs") }
+            items(perf.pairStats, key = { "pair_${it.strategy}" }) { st ->
+                GroupStatsCard(st)
+            }
+        }
+
+        if (perf.sessionStats.isNotEmpty()) {
+            item { SectionHeader("Performance by Session", "Realized edge breakdown across trading sessions") }
+            items(perf.sessionStats, key = { "sess_${it.strategy}" }) { st ->
+                GroupStatsCard(st)
+            }
+        }
+
         item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun GroupStatsCard(st: com.example.domain.engine.StrategyStats) {
+    TerminalCard {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(st.strategy, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+            if (st.smallSampleWarning) {
+                StatusPill("n=${st.totalTrades} low sample", AmberWarn, AmberContainer)
+            } else {
+                StatusPill("n=${st.totalTrades}", CyanInfo, CyanContainer)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCell("WR", String.format(java.util.Locale.US, "%.0f%%", st.winRate), Modifier.weight(1f))
+            MetricCell("Net", FormatUtils.formatCurrency(st.netPnl), if (st.netPnl >= 0) BullishGreen else BearishRed, Modifier.weight(1f))
+            MetricCell("Avg R", st.avgRMultiple?.let { String.format(java.util.Locale.US, "%+.2fR", it) } ?: "N/A", Modifier.weight(1f))
+            MetricCell("PF", st.profitFactor?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "N/A", Modifier.weight(1f))
+            MetricCell("Max DD", FormatUtils.formatCurrency(-st.maxDrawdown), BearishRed, Modifier.weight(1f))
+        }
     }
 }
 
@@ -511,12 +613,16 @@ private fun RiskCalculatorTab(
     defaultRiskPct: Double,
     defaultMinRr: Double,
     quotes: Map<String, MarketQuote> = emptyMap(),
+    trades: List<JournalTrade> = emptyList(),
     prefill: RiskCalcPrefill? = null,
     onSaveRiskDefaults: (Double, Double, Double) -> Unit = { _, _, _ -> }
 ) {
     var symbol by remember(prefill) { mutableStateOf(prefill?.symbol ?: "BTCUSDT") }
     var direction by remember(prefill) { mutableStateOf(prefill?.direction ?: MarketBias.BULLISH) }
-    var balance by remember(defaultBalance) { mutableStateOf(defaultBalance.toInt().toString()) }
+    var balance by remember(defaultBalance) {
+        val clean = if (defaultBalance % 1.0 == 0.0) defaultBalance.toLong().toString() else defaultBalance.toString()
+        mutableStateOf(clean)
+    }
     var riskPct by remember(defaultRiskPct) { mutableStateOf(defaultRiskPct.toString()) }
     var savedDefaults by remember(defaultBalance, defaultRiskPct) { mutableStateOf(false) }
     var entry by remember(prefill) { mutableStateOf(prefill?.let { FormatUtils.formatPrice(it.entry, it.symbol) } ?: "") }
@@ -526,9 +632,16 @@ private fun RiskCalculatorTab(
     val inst = SupportedInstruments.bySymbol(symbol)
     val quoteIsUsd = inst.quoteCurrency in setOf("USD", "USDT")
     val convRate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes)
+    val balVal = balance.toDoubleOrNull() ?: 0.0
+    val dailyLimitHit = remember(trades, balVal) {
+        TradeLifecycleEngine.isDailyLossLimitReached(trades, balVal.takeIf { it > 0.0 } ?: defaultBalance)
+    }
+    val corrWarning = remember(symbol, direction, trades) {
+        TradeLifecycleEngine.evaluateCorrelationWarning(symbol, direction, trades)
+    }
     val result = JournalAnalytics.calculatePositionSize(
         config = RiskConfig(
-            accountBalance = balance.toDoubleOrNull() ?: 0.0,
+            accountBalance = balVal,
             riskPercent = riskPct.toDoubleOrNull() ?: 0.0,
             minRiskReward = defaultMinRr
         ),
@@ -548,6 +661,24 @@ private fun RiskCalculatorTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (dailyLimitHit) {
+            TerminalCard(borderColor = BearishRed) {
+                Text("Daily Max Loss Circuit Breaker (≥3%)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = BearishRed)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Realized losses since NY 17:00 rollover have reached ≥3% of account equity. Institutional discipline dictates halting new risk until next session.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+        }
+        if (corrWarning != null) {
+            TerminalCard(borderColor = AmberWarn) {
+                Text("Portfolio Correlation Guardrail", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = AmberWarn)
+                Spacer(Modifier.height(4.dp))
+                Text(corrWarning, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+        }
         TerminalCard {
             Text("Position Size & R:R Calculator", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
@@ -555,7 +686,9 @@ private fun RiskCalculatorTab(
                 FilterChip(selected = direction == MarketBias.BULLISH, onClick = { direction = MarketBias.BULLISH }, label = { Text("LONG") }, modifier = Modifier.height(48.dp))
                 FilterChip(selected = direction == MarketBias.BEARISH, onClick = { direction = MarketBias.BEARISH }, label = { Text("SHORT") }, modifier = Modifier.height(48.dp))
             }
-            OutlinedTextField(value = symbol, onValueChange = { symbol = it.uppercase() }, label = { Text("Symbol (e.g. BTCUSDT, EURUSD, GBPJPY)") }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            InstrumentDropdownPicker(selectedSymbol = symbol, onSelectSymbol = { symbol = it })
+            Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = balance, onValueChange = { balance = it; savedDefaults = false }, label = { Text("Balance ($)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
                 OutlinedTextField(value = riskPct, onValueChange = { riskPct = it; savedDefaults = false }, label = { Text("Risk (%)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
@@ -611,7 +744,65 @@ private fun RiskCalculatorTab(
 }
 
 @Composable
-private fun AddTradeDialog(onDismiss: () -> Unit, onSave: (JournalTrade) -> Unit) {
+private fun InstrumentDropdownPicker(
+    selectedSymbol: String,
+    onSelectSymbol: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val inst = SupportedInstruments.bySymbol(selectedSymbol)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(10.dp),
+            color = ObsidianSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${inst.symbol} · ${inst.displayName}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Select instrument", tint = TextSecondary)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SupportedInstruments.list.forEach { item ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "${item.symbol} · ${item.displayName}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectSymbol(item.symbol)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddTradeDialog(
+    openTrades: List<JournalTrade>,
+    defaultBalance: Double,
+    onDismiss: () -> Unit,
+    onSave: (JournalTrade) -> Unit
+) {
+    val context = LocalContext.current
     var symbol by remember { mutableStateOf("BTCUSDT") }
     var direction by remember { mutableStateOf("LONG") }
     var entry by remember { mutableStateOf("") }
@@ -624,8 +815,24 @@ private fun AddTradeDialog(onDismiss: () -> Unit, onSave: (JournalTrade) -> Unit
     var followedRisk by remember { mutableStateOf(true) }
     var screenshotUri by remember { mutableStateOf<String?>(null) }
 
+    val bias = if (direction == "LONG") MarketBias.BULLISH else MarketBias.BEARISH
+    val dailyLimitHit = remember(openTrades, defaultBalance) {
+        TradeLifecycleEngine.isDailyLossLimitReached(openTrades, defaultBalance)
+    }
+    val corrWarning = remember(symbol, bias, openTrades) {
+        TradeLifecycleEngine.evaluateCorrelationWarning(symbol, bias, openTrades)
+    }
+
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        screenshotUri = uri?.toString()
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            screenshotUri = uri.toString()
+        }
     }
 
     AlertDialog(
@@ -633,7 +840,21 @@ private fun AddTradeDialog(onDismiss: () -> Unit, onSave: (JournalTrade) -> Unit
         title = { Text("Log Trade") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = symbol, onValueChange = { symbol = it.uppercase() }, label = { Text("Symbol") }, modifier = Modifier.fillMaxWidth())
+                if (dailyLimitHit) {
+                    Text(
+                        "⚠ Daily max loss circuit breaker active (≥3% equity lost today).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BearishRed
+                    )
+                }
+                if (corrWarning != null) {
+                    Text(
+                        "⚠ $corrWarning",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberWarn
+                    )
+                }
+                InstrumentDropdownPicker(selectedSymbol = symbol, onSelectSymbol = { symbol = it })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = direction == "LONG", onClick = { direction = "LONG" }, label = { Text("LONG") }, modifier = Modifier.height(48.dp))
                     FilterChip(selected = direction == "SHORT", onClick = { direction = "SHORT" }, label = { Text("SHORT") }, modifier = Modifier.height(48.dp))
@@ -698,27 +919,102 @@ private fun AddTradeDialog(onDismiss: () -> Unit, onSave: (JournalTrade) -> Unit
 @Composable
 private fun CloseTradeDialog(
     trade: JournalTrade,
+    livePrice: Double?,
+    quotes: Map<String, MarketQuote>,
     onDismiss: () -> Unit,
-    onConfirmClose: (Double, String, String) -> Unit
+    onConfirmClose: (Double, Double, String, String) -> Unit
 ) {
-    var exitPrice by remember { mutableStateOf(trade.takeProfit.toString()) }
+    val defaultExit = livePrice ?: trade.takeProfit
+    var exitPrice by remember(trade.id, defaultExit) {
+        mutableStateOf(FormatUtils.formatPrice(defaultExit, trade.symbol))
+    }
+    var commissionFee by remember { mutableStateOf("0") }
     var exitReason by remember { mutableStateOf("") }
     var lessons by remember { mutableStateOf("") }
+
+    val parsedExit = exitPrice.replace(",", "").toDoubleOrNull()
+    val parsedFee = commissionFee.replace(",", "").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val inst = SupportedInstruments.bySymbol(trade.symbol)
+    val rate = JournalAnalytics.convertQuoteToUsdRate(inst.quoteCurrency, quotes) ?: 1.0
+    val estPnl = parsedExit?.let { px ->
+        JournalAnalytics.calculatePnl(
+            direction = trade.direction,
+            entry = trade.entryPrice,
+            exit = px,
+            size = trade.positionSize,
+            contractSize = inst.contractSize ?: 1.0,
+            quoteToUsdRate = rate,
+            commission = parsedFee
+        )
+    }
+    val estR = parsedExit?.let { px ->
+        JournalAnalytics.calculateRMultiple(trade.direction, trade.entryPrice, trade.stopLoss, px)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Close ${trade.symbol} ${trade.direction}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (livePrice != null) {
+                        OutlinedButton(onClick = { exitPrice = FormatUtils.formatPrice(livePrice, trade.symbol) }, modifier = Modifier.height(48.dp)) {
+                            Text("Live")
+                        }
+                    }
+                    OutlinedButton(onClick = { exitPrice = FormatUtils.formatPrice(trade.takeProfit, trade.symbol) }, modifier = Modifier.height(48.dp)) {
+                        Text("TP")
+                    }
+                    OutlinedButton(onClick = { exitPrice = FormatUtils.formatPrice(trade.entryPrice, trade.symbol) }, modifier = Modifier.height(48.dp)) {
+                        Text("BE")
+                    }
+                    OutlinedButton(onClick = { exitPrice = FormatUtils.formatPrice(trade.stopLoss, trade.symbol) }, modifier = Modifier.height(48.dp)) {
+                        Text("SL")
+                    }
+                }
                 OutlinedTextField(value = exitPrice, onValueChange = { exitPrice = it }, label = { Text("Exit Price") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                OutlinedTextField(value = commissionFee, onValueChange = { commissionFee = it }, label = { Text("Commission / Swap Fee ($)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                if (estPnl != null || estR != null) {
+                    val pnlColor = when {
+                        (estPnl ?: 0.0) > 0.0 -> BullishGreen
+                        (estPnl ?: 0.0) < 0.0 -> BearishRed
+                        else -> TextSecondary
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(8.dp))
+                            .background(ObsidianSurfaceVariant, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Est. Net P&L: ${estPnl?.let { FormatUtils.formatCurrency(it) } ?: "N/A"}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = pnlColor
+                        )
+                        Text(
+                            text = estR?.let { String.format(java.util.Locale.US, "%+.2fR", it) } ?: "N/A",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = pnlColor
+                        )
+                    }
+                }
                 OutlinedTextField(value = exitReason, onValueChange = { exitReason = it }, label = { Text("Exit Reason") })
                 OutlinedTextField(value = lessons, onValueChange = { lessons = it }, label = { Text("Lessons Learned") })
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val px = exitPrice.toDoubleOrNull() ?: return@Button
-                onConfirmClose(px, exitReason, lessons)
-            }) { Text("Close Trade") }
+            Button(
+                enabled = parsedExit != null && parsedExit > 0.0,
+                onClick = {
+                    val px = parsedExit ?: return@Button
+                    onConfirmClose(px, parsedFee, exitReason, lessons)
+                }
+            ) { Text("Close Trade") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -733,6 +1029,22 @@ private fun EditOpenTradeDialog(
     var slText by remember { mutableStateOf(FormatUtils.formatPrice(trade.stopLoss, trade.symbol)) }
     var tpText by remember { mutableStateOf(FormatUtils.formatPrice(trade.takeProfit, trade.symbol)) }
     var sizeText by remember { mutableStateOf(trade.positionSize.toString()) }
+
+    val slVal = slText.replace(",", "").toDoubleOrNull()
+    val tpVal = tpText.replace(",", "").toDoubleOrNull()
+    val sizeVal = sizeText.replace(",", "").toDoubleOrNull()
+    val isLong = trade.direction.equals("LONG", ignoreCase = true)
+
+    val validationError = when {
+        slVal == null || slVal <= 0.0 -> "Enter a valid positive Stop Loss."
+        tpVal == null || tpVal <= 0.0 -> "Enter a valid positive Take Profit."
+        sizeVal == null || sizeVal <= 0.0 -> "Position size must be greater than zero."
+        isLong && tpVal <= trade.entryPrice -> "LONG Take Profit must be above Entry."
+        isLong && slVal >= tpVal -> "LONG Stop Loss must remain below Take Profit."
+        !isLong && tpVal >= trade.entryPrice -> "SHORT Take Profit must be below Entry."
+        !isLong && slVal <= tpVal -> "SHORT Stop Loss must remain above Take Profit."
+        else -> null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -757,15 +1069,19 @@ private fun EditOpenTradeDialog(
                     label = { Text("Lots / Units Size") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
+                if (validationError != null) {
+                    Text(validationError, style = MaterialTheme.typography.labelSmall, color = BearishRed)
+                }
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val sl = slText.toDoubleOrNull() ?: trade.stopLoss
-                val tp = tpText.toDoubleOrNull() ?: trade.takeProfit
-                val sz = sizeText.toDoubleOrNull() ?: trade.positionSize
-                onSaveEdit(sl, tp, sz)
-            }) { Text("Save") }
+            Button(
+                enabled = validationError == null,
+                onClick = {
+                    if (validationError != null) return@Button
+                    onSaveEdit(slVal!!, tpVal!!, sizeVal!!)
+                }
+            ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

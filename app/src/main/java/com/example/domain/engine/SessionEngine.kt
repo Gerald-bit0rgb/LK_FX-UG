@@ -169,39 +169,68 @@ object SessionEngine {
 
     /**
      * Computes Asian, London, New York session highs/lows plus PDH/PDL/PWH/PWL
-     * from actual OHLC candle data.
+     * from actual OHLC candle data using institutional 5:00 PM New York FX rollover.
      */
     fun computeSessionLevels(candles: List<Candle>, nowMs: Long = System.currentTimeMillis()): SessionLevelSet {
         if (candles.isEmpty()) return SessionLevelSet()
-        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        val nyTz = TimeZone.getTimeZone("America/New_York")
 
-        val todayStart = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        // Institutional FX trading day rolls over at 17:00 America/New_York.
+        val todayRollover = Calendar.getInstance(nyTz).apply {
             timeInMillis = nowMs
-            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.HOUR_OF_DAY, 17)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis > nowMs) {
+                add(Calendar.DAY_OF_YEAR, -1)
+            }
+        }
+        val currentDayStart = todayRollover.timeInMillis
+        val prevDayStart = Calendar.getInstance(nyTz).apply {
+            timeInMillis = currentDayStart
+            add(Calendar.DAY_OF_YEAR, -1)
+            // Skip Saturday/Sunday dead window to grab Friday's real session
+            while (get(Calendar.DAY_OF_WEEK) == Calendar.SATURDAY) {
+                add(Calendar.DAY_OF_YEAR, -1)
+            }
+        }.timeInMillis
+
+        // True prior trading week: previous Sunday 17:00 NY -> this Sunday 17:00 NY
+        val thisWeekStart = Calendar.getInstance(nyTz).apply {
+            timeInMillis = currentDayStart
+            while (get(Calendar.DAY_OF_WEEK) != Calendar.SUNDAY) {
+                add(Calendar.DAY_OF_YEAR, -1)
+            }
+            set(Calendar.HOUR_OF_DAY, 17)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val yesterdayStart = todayStart - 86_400_000L
+        val prevWeekStart = thisWeekStart - 7L * 86_400_000L
 
-        val prevWeekStart = todayStart - 7L * 86_400_000L
+        val prevDayCandles = candles.filter { it.openTimeMs in prevDayStart until currentDayStart }
+        val prevWeekCandles = candles.filter { it.openTimeMs in prevWeekStart until thisWeekStart }
 
-        val prevDayCandles = candles.filter { it.openTimeMs in yesterdayStart until todayStart }
-        val prevWeekCandles = candles.filter { it.openTimeMs in prevWeekStart until todayStart }
+        fun latestWindow(tzId: String, startHour: Int, endHour: Int): Pair<Long, Long> {
+            var start = TimeUtils.localHourToEpochMs(nowMs, tzId, startHour, 0)
+            var end = TimeUtils.localHourToEpochMs(nowMs, tzId, endHour, 0)
+            if (end <= start) end += 86_400_000L
+            // If current session hasn't opened yet, look back to the most recent completed session
+            if (nowMs < start) {
+                start -= 86_400_000L
+                end -= 86_400_000L
+            }
+            return start to end
+        }
 
-        val londonOpen = TimeUtils.localHourToEpochMs(nowMs, "Europe/London", 8, 0)
-        val londonClose = TimeUtils.localHourToEpochMs(nowMs, "Europe/London", 17, 0)
-        val nyOpen = TimeUtils.localHourToEpochMs(nowMs, "America/New_York", 8, 0)
-        val nyClose = TimeUtils.localHourToEpochMs(nowMs, "America/New_York", 17, 0)
-        val asiaOpen = TimeUtils.localHourToEpochMs(nowMs, "Asia/Tokyo", 8, 0)
-        val asiaClose = TimeUtils.localHourToEpochMs(nowMs, "Asia/Tokyo", 17, 0)
+        val (asiaOpen, asiaClose) = latestWindow("Asia/Tokyo", 8, 17)
+        val (londonOpen, londonClose) = latestWindow("Europe/London", 8, 17)
+        val (nyOpen, nyClose) = latestWindow("America/New_York", 8, 17)
 
         val asia = candles.filter { it.openTimeMs in asiaOpen until asiaClose }
         val london = candles.filter { it.openTimeMs in londonOpen until londonClose }
         val ny = candles.filter { it.openTimeMs in nyOpen until nyClose }
-
-        // Ensure utcCal isn't flagged unused
-        utcCal.timeInMillis = nowMs
 
         return SessionLevelSet(
             asianHigh = asia.maxOfOrNull { it.high },

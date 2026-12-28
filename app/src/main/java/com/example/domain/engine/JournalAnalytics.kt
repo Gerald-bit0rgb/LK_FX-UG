@@ -42,7 +42,11 @@ data class PerformanceSummary(
     val rulesFollowedPct: Double?,
     val riskFollowedPct: Double?,
     val equityCurve: List<Pair<String, Double>>,
-    val strategyStats: List<StrategyStats>
+    val strategyStats: List<StrategyStats>,
+    val expectancyUsd: Double? = null,
+    val expectancyR: Double? = null,
+    val pairStats: List<StrategyStats> = emptyList(),
+    val sessionStats: List<StrategyStats> = emptyList()
 )
 
 object JournalAnalytics {
@@ -102,28 +106,25 @@ object JournalAnalytics {
         val rulesPct = if (trades.isNotEmpty()) trades.count { it.followedRules }.toDouble() / trades.size * 100.0 else null
         val riskPct = if (trades.isNotEmpty()) trades.count { it.followedRisk }.toDouble() / trades.size * 100.0 else null
 
-        val strategies = closed.groupBy { it.strategy.ifBlank { "Untagged" } }.map { (strat, list) ->
-            val sWins = list.filter { (it.actualPnl ?: 0.0) > 0.0 }
-            val sLosses = list.filter { (it.actualPnl ?: 0.0) < 0.0 }
-            val gp = sWins.sumOf { it.actualPnl ?: 0.0 }
-            val gl = abs(sLosses.sumOf { it.actualPnl ?: 0.0 })
-            var eq = 0.0; var pk = 0.0; var dd = 0.0
-            list.forEach { t ->
-                eq += t.actualPnl ?: 0.0
-                if (eq > pk) pk = eq
-                if (pk - eq > dd) dd = pk - eq
-            }
-            StrategyStats(
-                strategy = strat,
-                totalTrades = list.size,
-                winRate = if (list.isNotEmpty()) sWins.size.toDouble() / list.size * 100.0 else 0.0,
-                netPnl = gp - gl,
-                avgRMultiple = list.mapNotNull { it.rMultiple }.takeIf { it.isNotEmpty() }?.average(),
-                profitFactor = if (gl > 0.0) gp / gl else null,
-                maxDrawdown = dd,
-                smallSampleWarning = list.size < 10
-            )
-        }.sortedByDescending { it.totalTrades }
+        val expectancyUsd = if (closed.isNotEmpty()) {
+            val pWin = wins.size.toDouble() / closed.size
+            val pLoss = losses.size.toDouble() / closed.size
+            pWin * (avgWin ?: 0.0) - pLoss * (avgLoss ?: 0.0)
+        } else null
+        val rTrades = closed.mapNotNull { it.rMultiple }
+        val expectancyR = if (rTrades.isNotEmpty()) {
+            val rWins = rTrades.filter { it > 0.0 }
+            val rLosses = rTrades.filter { it < 0.0 }
+            val pWinR = rWins.size.toDouble() / rTrades.size
+            val pLossR = rLosses.size.toDouble() / rTrades.size
+            val avgWinR = rWins.takeIf { it.isNotEmpty() }?.average() ?: 0.0
+            val avgLossR = rLosses.takeIf { it.isNotEmpty() }?.map { abs(it) }?.average() ?: 0.0
+            pWinR * avgWinR - pLossR * avgLossR
+        } else null
+
+        val strategies = computeGroupStats(closed) { it.strategy.ifBlank { "Untagged" } }
+        val pairs = computeGroupStats(closed) { it.symbol.uppercase().ifBlank { "Unknown" } }
+        val sessions = computeGroupStats(closed) { it.sessionName.ifBlank { "Untagged" } }
 
         return PerformanceSummary(
             totalTrades = trades.size,
@@ -149,8 +150,40 @@ object JournalAnalytics {
             rulesFollowedPct = rulesPct,
             riskFollowedPct = riskPct,
             equityCurve = curve,
-            strategyStats = strategies
+            strategyStats = strategies,
+            expectancyUsd = expectancyUsd,
+            expectancyR = expectancyR,
+            pairStats = pairs,
+            sessionStats = sessions
         )
+    }
+
+    private fun computeGroupStats(
+        closed: List<JournalTrade>,
+        keySelector: (JournalTrade) -> String
+    ): List<StrategyStats> {
+        return closed.groupBy(keySelector).map { (label, list) ->
+            val sWins = list.filter { (it.actualPnl ?: 0.0) > 0.0 }
+            val sLosses = list.filter { (it.actualPnl ?: 0.0) < 0.0 }
+            val gp = sWins.sumOf { it.actualPnl ?: 0.0 }
+            val gl = abs(sLosses.sumOf { it.actualPnl ?: 0.0 })
+            var eq = 0.0; var pk = 0.0; var dd = 0.0
+            list.forEach { t ->
+                eq += t.actualPnl ?: 0.0
+                if (eq > pk) pk = eq
+                if (pk - eq > dd) dd = pk - eq
+            }
+            StrategyStats(
+                strategy = label,
+                totalTrades = list.size,
+                winRate = if (list.isNotEmpty()) sWins.size.toDouble() / list.size * 100.0 else 0.0,
+                netPnl = gp - gl,
+                avgRMultiple = list.mapNotNull { it.rMultiple }.takeIf { it.isNotEmpty() }?.average(),
+                profitFactor = if (gl > 0.0) gp / gl else null,
+                maxDrawdown = dd,
+                smallSampleWarning = list.size < 10
+            )
+        }.sortedByDescending { it.totalTrades }
     }
 
     fun convertQuoteToUsdRate(quoteCurrency: String, quotes: Map<String, MarketQuote>): Double? {
@@ -170,11 +203,12 @@ object JournalAnalytics {
         exit: Double,
         size: Double,
         contractSize: Double,
-        quoteToUsdRate: Double = 1.0
+        quoteToUsdRate: Double = 1.0,
+        commission: Double = 0.0
     ): Double? {
         if (entry <= 0 || exit <= 0 || size <= 0 || contractSize <= 0 || quoteToUsdRate <= 0) return null
         val diff = if (direction.equals("LONG", ignoreCase = true)) exit - entry else entry - exit
-        return diff * size * contractSize * quoteToUsdRate
+        return (diff * size * contractSize * quoteToUsdRate) - abs(commission)
     }
 
     fun calculateRMultiple(direction: String, entry: Double, stopLoss: Double, exit: Double): Double? {

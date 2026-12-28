@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        configureAppCheck(this, intent)
         handleNotificationNavigation(intent)
     }
 
@@ -327,20 +328,24 @@ private fun AuthenticatedTerminal(
     val prefs by tradingVm.preferences.collectAsStateWithLifecycle()
     val aiConfigs by tradingVm.aiConfigs.collectAsStateWithLifecycle()
     val guestDrawings by tradingVm.guestDrawings.collectAsStateWithLifecycle()
+    val guestTrades by tradingVm.guestTrades.collectAsStateWithLifecycle()
+    val guestAlerts by tradingVm.guestAlerts.collectAsStateWithLifecycle()
+    val guestAnalyses by tradingVm.guestAnalyses.collectAsStateWithLifecycle()
 
-    val guestCloudMsg = "Sign in with Google (More → Settings) to save & sync to cloud."
+    val guestCloudMsg = "Sign in with Google (More → Settings) to sync across devices."
+    val guestNotifMsg = "In Guest mode, alerts trigger Android notifications & banners directly. Sign in for cloud inbox history."
     val tradesState: DataUiState<List<JournalTrade>> = userVm?.tradesState?.collectAsStateWithLifecycle()?.value
-        ?: DataUiState.Error(guestCloudMsg)
+        ?: DataUiState.Success(guestTrades)
     val analysesState: DataUiState<List<SavedAnalysis>> = userVm?.analysesState?.collectAsStateWithLifecycle()?.value
-        ?: DataUiState.Error(guestCloudMsg)
+        ?: DataUiState.Success(guestAnalyses)
     val alertsState: DataUiState<List<PriceAlert>> = userVm?.alertsState?.collectAsStateWithLifecycle()?.value
-        ?: DataUiState.Error(guestCloudMsg)
+        ?: DataUiState.Success(guestAlerts)
     val drawingsState: DataUiState<List<SavedDrawing>> = userVm?.drawingsState?.collectAsStateWithLifecycle()?.value
         ?: DataUiState.Success(guestDrawings)
     val notificationsState: DataUiState<List<AppNotification>> = userVm?.notificationsState?.collectAsStateWithLifecycle()?.value
-        ?: DataUiState.Error(guestCloudMsg)
+        ?: DataUiState.Error(guestNotifMsg)
     val performance = userVm?.performanceSummary?.collectAsStateWithLifecycle()?.value
-        ?: remember { JournalAnalytics.compute(emptyList()) }
+        ?: remember(guestTrades) { JournalAnalytics.compute(guestTrades) }
     val actionMessage = userVm?.actionMessage?.collectAsStateWithLifecycle()?.value
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -370,12 +375,25 @@ private fun AuthenticatedTerminal(
         }
     }
 
-    // Schedule / cancel WorkManager background watchlist monitor whenever notifications or watchlist change
-    LaunchedEffect(prefs.notificationsEnabled, prefs.watchlistSymbols) {
+    // Migrate any locally created Guest records (trades, alerts, drawings, analyses) when signing into Google
+    LaunchedEffect(uid, userVm) {
+        if (uid != null && userVm != null) {
+            userVm.migrateGuestRecords(
+                loadSnapshot = { tradingVm.readGuestMigrationSnapshot() },
+                onClearMigrated = { tr, al, dr, an ->
+                    tradingVm.clearMigratedGuestData(tr, al, dr, an)
+                }
+            )
+        }
+    }
+
+    // Schedule / cancel WorkManager background monitor whenever notifications, watchlist, or active alerts change
+    LaunchedEffect(prefs.notificationsEnabled, prefs.watchlistSymbols, guestAlerts) {
         WatchlistSignalWorker.syncSchedule(
             context = context,
             enabled = prefs.notificationsEnabled,
-            hasWatchlist = prefs.watchlistSymbols.isNotEmpty()
+            hasWatchlist = prefs.watchlistSymbols.isNotEmpty(),
+            hasActiveAlerts = isGuest && guestAlerts.any { it.status == "ACTIVE" }
         )
     }
 
@@ -462,10 +480,23 @@ private fun AuthenticatedTerminal(
     }
 
     // Monitor live quotes against user's active price alerts and open Journal trades
-    LaunchedEffect(marketState.quotes, userVm, prefs.notificationsEnabled) {
-        if (userVm != null && marketState.quotes.isNotEmpty()) {
-            userVm.evaluateAlerts(marketState.quotes, prefs.notificationsEnabled)
-            userVm.evaluateOpenTrades(marketState.quotes, prefs.notificationsEnabled)
+    LaunchedEffect(marketState.quotes, marketState.sessionLevelsBySymbol, userVm, guestAlerts, prefs.notificationsEnabled) {
+        if (marketState.quotes.isNotEmpty()) {
+            if (userVm != null) {
+                userVm.evaluateAlerts(marketState.quotes, prefs.notificationsEnabled, marketState.sessionLevelsBySymbol)
+                userVm.evaluateOpenTrades(marketState.quotes, prefs.notificationsEnabled)
+            } else {
+                SignalNotificationHelper.ensureChannel(context)
+                tradingVm.evaluateGuestAlerts(prefs.notificationsEnabled) { evt ->
+                    SignalNotificationHelper.notifyPriceAlert(
+                        context = context,
+                        symbol = evt.symbol,
+                        title = evt.title,
+                        message = evt.message
+                    )
+                    scope.launch { snackbarHostState.showSnackbar("${evt.title}: ${evt.message}") }
+                }
+            }
         }
     }
 
@@ -497,12 +528,16 @@ private fun AuthenticatedTerminal(
     val activeAlertsCount = (alertsState as? DataUiState.Success)?.data?.count { it.status == "ACTIVE" } ?: 0
     val unreadNotifsCount = (notificationsState as? DataUiState.Success)?.data?.count { it.unread } ?: 0
     val savedDrawings = (drawingsState as? DataUiState.Success)?.data.orEmpty()
-    val openFloatingPnl = remember(tradesState, marketState.quotes) {
-        val openList = (tradesState as? DataUiState.Success)?.data?.filter { it.status == "OPEN" }.orEmpty()
+    val allTradesList = (tradesState as? DataUiState.Success)?.data.orEmpty()
+    val openFloatingPnl = remember(allTradesList, marketState.quotes) {
+        val openList = allTradesList.filter { it.status == "OPEN" }
         if (openList.isEmpty()) null
         else openList.mapNotNull { TradeLifecycleEngine.evaluateOpenTrade(it, marketState.quotes).floatingPnlUsd }
             .takeIf { it.isNotEmpty() }
             ?.sum()
+    }
+    val dailyLossLimitReached = remember(allTradesList, prefs.accountBalance) {
+        TradeLifecycleEngine.isDailyLossLimitReached(allTradesList, prefs.accountBalance)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -520,6 +555,7 @@ private fun AuthenticatedTerminal(
                     defaultBalance = prefs.accountBalance,
                     defaultRiskPct = prefs.riskPercent,
                     openFloatingPnl = openFloatingPnl,
+                    dailyLossLimitReached = dailyLossLimitReached,
                     onSelectSymbol = { tradingVm.selectInstrument(it) },
                     onToggleWatchlist = handleToggleWatchlist,
                     onRefresh = {
@@ -549,6 +585,8 @@ private fun AuthenticatedTerminal(
                     defaultRiskPct = prefs.riskPercent,
                     onSelectSymbol = { tradingVm.selectInstrument(it) },
                     onSelectTimeframe = { tradingVm.selectTimeframe(it) },
+                    onSelectDirectionTimeframe = { tradingVm.selectDirectionTimeframe(it) },
+                    onSyncChartsToMtf = { tradingVm.syncChartTimeframesWithMtf() },
                     onRefresh = { tradingVm.loadSelectedChart(force = true) },
                     onUpdateOverlays = { tradingVm.updateOverlays(it) },
                     onSaveDrawing = {
@@ -566,22 +604,26 @@ private fun AuthenticatedTerminal(
                     onAddAlert = {
                         if (userVm != null) {
                             userVm.addAlert(it)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !SignalNotificationHelper.hasNotificationPermission(context)
-                            ) {
-                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        } else showGuestHint()
+                        } else {
+                            tradingVm.saveGuestAlert(it)
+                            scope.launch { snackbarHostState.showSnackbar("Price alert saved locally (Guest mode).") }
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !SignalNotificationHelper.hasNotificationPermission(context)
+                        ) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     },
                     onLogSignalToJournal = {
                         if (userVm != null) {
                             userVm.addTrade(it)
-                            riskCalcPrefill = null
-                            selectedMoreTool = MoreTool.JOURNAL
-                            currentTab = TerminalTab.MORE
                         } else {
-                            showGuestHint()
+                            tradingVm.saveGuestTrade(it)
+                            scope.launch { snackbarHostState.showSnackbar("Trade logged locally (Guest mode).") }
                         }
+                        riskCalcPrefill = null
+                        selectedMoreTool = MoreTool.JOURNAL
+                        currentTab = TerminalTab.MORE
                     },
                     onSendToRiskCalc = openRiskCalc
                 )
@@ -594,26 +636,37 @@ private fun AuthenticatedTerminal(
                     onRunMtf = { tradingVm.runMtfAnalysis() },
                     onRunAi = { tradingVm.runAiAnalysis(it) },
                     onSendChat = { tradingVm.sendChatMessage(it) },
-                    onArchiveAnalysis = { if (userVm != null) userVm.saveAnalysis(it) else showGuestHint() },
+                    onArchiveAnalysis = {
+                        if (userVm != null) {
+                            userVm.saveAnalysis(it)
+                        } else {
+                            tradingVm.saveGuestAnalysis(it)
+                            scope.launch { snackbarHostState.showSnackbar("Analysis archived locally (Guest mode).") }
+                        }
+                    },
                     onAddAlert = {
                         if (userVm != null) {
                             userVm.addAlert(it)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !SignalNotificationHelper.hasNotificationPermission(context)
-                            ) {
-                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        } else showGuestHint()
+                        } else {
+                            tradingVm.saveGuestAlert(it)
+                            scope.launch { snackbarHostState.showSnackbar("Price alert saved locally (Guest mode).") }
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !SignalNotificationHelper.hasNotificationPermission(context)
+                        ) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     },
                     onLogSignalToJournal = {
                         if (userVm != null) {
                             userVm.addTrade(it)
-                            riskCalcPrefill = null
-                            selectedMoreTool = MoreTool.JOURNAL
-                            currentTab = TerminalTab.MORE
                         } else {
-                            showGuestHint()
+                            tradingVm.saveGuestTrade(it)
+                            scope.launch { snackbarHostState.showSnackbar("Trade logged locally (Guest mode).") }
                         }
+                        riskCalcPrefill = null
+                        selectedMoreTool = MoreTool.JOURNAL
+                        currentTab = TerminalTab.MORE
                     },
                     onOpenSavedAnalyses = {
                         selectedMoreTool = MoreTool.ANALYSES
@@ -636,12 +689,13 @@ private fun AuthenticatedTerminal(
                     onLogSignalToJournal = {
                         if (userVm != null) {
                             userVm.addTrade(it)
-                            riskCalcPrefill = null
-                            selectedMoreTool = MoreTool.JOURNAL
-                            currentTab = TerminalTab.MORE
                         } else {
-                            showGuestHint()
+                            tradingVm.saveGuestTrade(it)
+                            scope.launch { snackbarHostState.showSnackbar("Trade logged locally (Guest mode).") }
                         }
+                        riskCalcPrefill = null
+                        selectedMoreTool = MoreTool.JOURNAL
+                        currentTab = TerminalTab.MORE
                     },
                     onUpdateMtfConfig = { tradingVm.updateMtfConfig(it) },
                     onSendToRiskCalc = openRiskCalc
@@ -664,10 +718,21 @@ private fun AuthenticatedTerminal(
                     userDisplayName = userDisplayName,
                     isGuest = isGuest,
                     onSignInRequest = onRequestSignIn,
-                    onAddTrade = { if (userVm != null) userVm.addTrade(it) else showGuestHint() },
-                    onUpdateTrade = { id, map -> if (userVm != null) userVm.updateTrade(id, map) else showGuestHint() },
-                    onDeleteTrade = { if (userVm != null) userVm.deleteTrade(it) else showGuestHint() },
-                    onDeleteAnalysis = { if (userVm != null) userVm.deleteAnalysis(it) else showGuestHint() },
+                    onAddTrade = {
+                        if (userVm != null) userVm.addTrade(it) else {
+                            tradingVm.saveGuestTrade(it)
+                            scope.launch { snackbarHostState.showSnackbar("Trade saved locally (Guest mode).") }
+                        }
+                    },
+                    onUpdateTrade = { id, map ->
+                        if (userVm != null) userVm.updateTrade(id, map) else tradingVm.updateGuestTrade(id, map)
+                    },
+                    onDeleteTrade = {
+                        if (userVm != null) userVm.deleteTrade(it) else tradingVm.deleteGuestTrade(it)
+                    },
+                    onDeleteAnalysis = {
+                        if (userVm != null) userVm.deleteAnalysis(it) else tradingVm.deleteGuestAnalysis(it)
+                    },
                     onInspectSymbol = { sym ->
                         tradingVm.selectInstrument(sym)
                         selectedMoreTool = null
@@ -678,9 +743,23 @@ private fun AuthenticatedTerminal(
                         selectedMoreTool = null
                         currentTab = TerminalTab.CHARTS
                     },
-                    onAddAlert = { if (userVm != null) userVm.addAlert(it) else showGuestHint() },
-                    onToggleAlert = { if (userVm != null) userVm.toggleAlertStatus(it) else showGuestHint() },
-                    onDeleteAlert = { if (userVm != null) userVm.deleteAlert(it) else showGuestHint() },
+                    onAddAlert = {
+                        if (userVm != null) userVm.addAlert(it) else {
+                            tradingVm.saveGuestAlert(it)
+                            scope.launch { snackbarHostState.showSnackbar("Price alert saved locally (Guest mode).") }
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !SignalNotificationHelper.hasNotificationPermission(context)
+                        ) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onToggleAlert = {
+                        if (userVm != null) userVm.toggleAlertStatus(it) else tradingVm.toggleGuestAlert(it)
+                    },
+                    onDeleteAlert = {
+                        if (userVm != null) userVm.deleteAlert(it) else tradingVm.deleteGuestAlert(it)
+                    },
                     onMarkNotifRead = { if (userVm != null) userVm.markNotificationRead(it) else showGuestHint() },
                     onMarkAllNotifRead = { if (userVm != null) userVm.markAllNotificationsRead() else showGuestHint() },
                     onDeleteNotif = { if (userVm != null) userVm.deleteNotification(it) else showGuestHint() },

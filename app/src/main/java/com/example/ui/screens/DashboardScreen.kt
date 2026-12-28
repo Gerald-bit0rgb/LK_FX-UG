@@ -42,7 +42,9 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -104,6 +106,7 @@ fun DashboardScreen(
     defaultBalance: Double = 10_000.0,
     defaultRiskPct: Double = 1.0,
     openFloatingPnl: Double? = null,
+    dailyLossLimitReached: Boolean = false,
     onSelectSymbol: (String) -> Unit,
     onToggleWatchlist: (String) -> Unit = {},
     onRefresh: () -> Unit,
@@ -129,12 +132,24 @@ fun DashboardScreen(
             catOk && qOk
         }
     }
-    val activeWatchSetups = remember(state.watchlistSignals, watchlistSymbols) {
+    val confirmedWatchSetups = remember(state.watchlistSignals, watchlistSymbols) {
         watchlistSymbols.sorted().mapNotNull { sym ->
             val res = state.watchlistSignals[sym]
-            if (res?.tradePlan != null && (res.status.name == "CONFIRMED" || res.status.name == "DEVELOPING")) {
-                sym to res
-            } else null
+            if (res?.tradePlan != null && res.status.name == "CONFIRMED") sym to res else null
+        }
+    }
+    val developingWatchSetups = remember(state.watchlistSignals, watchlistSymbols) {
+        watchlistSymbols.sorted().mapNotNull { sym ->
+            val res = state.watchlistSignals[sym]
+            if (res?.tradePlan != null && res.status.name == "DEVELOPING") sym to res else null
+        }
+    }
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            nowMs = System.currentTimeMillis()
         }
     }
 
@@ -157,7 +172,7 @@ fun DashboardScreen(
                         StatusPill("TERMINAL", EmeraldPrimary, EmeraldContainer, showDot = true)
                     }
                     Text(
-                        text = "Timezone: ${TimeUtils.tzShortLabel(tzId)} · ${TimeUtils.formatTimeOnly(System.currentTimeMillis(), tzId)}",
+                        text = "Timezone: ${TimeUtils.tzShortLabel(tzId)} · ${TimeUtils.formatTimeOnly(nowMs, tzId)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -179,6 +194,20 @@ fun DashboardScreen(
                     ) {
                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh markets", tint = TextSecondary)
                     }
+                }
+            }
+        }
+
+        if (dailyLossLimitReached) {
+            item(key = "home_daily_loss_breaker") {
+                TerminalCard(borderColor = BearishRed, onClick = onOpenJournal) {
+                    Text("Daily Max Loss Circuit Breaker Active (≥3%)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = BearishRed)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Realized drawdown today reached ≥3% of balance. Stand aside until next NY 17:00 rollover.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                 }
             }
         }
@@ -438,7 +467,11 @@ fun DashboardScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
-                val activeSignalPlan = mtf?.tradePlan ?: state.chartSignalPlan
+                val activeSignalPlan = if (mtf != null && mtf.symbol.equals(state.selectedSymbol, ignoreCase = true)) {
+                    mtf.tradePlan
+                } else {
+                    state.chartSignalPlan
+                }
                 activeSignalPlan?.let { plan ->
                     Spacer(Modifier.height(10.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -563,12 +596,12 @@ fun DashboardScreen(
             }
         }
 
-        if (activeWatchSetups.isNotEmpty()) {
-            item(key = "home_watchlist_triggers") {
-                TerminalCard(borderColor = EmeraldPrimary.copy(alpha = 0.55f)) {
-                    Text("Triggered Watchlist Setups (${activeWatchSetups.size})", style = MaterialTheme.typography.titleSmall, color = EmeraldPrimary)
+        if (confirmedWatchSetups.isNotEmpty()) {
+            item(key = "home_watchlist_confirmed") {
+                TerminalCard(borderColor = EmeraldPrimary.copy(alpha = 0.65f)) {
+                    Text("Confirmed Watchlist Signals (${confirmedWatchSetups.size})", style = MaterialTheme.typography.titleSmall, color = EmeraldPrimary)
                     Spacer(Modifier.height(6.dp))
-                    activeWatchSetups.take(3).forEach { (sym, res) ->
+                    confirmedWatchSetups.take(4).forEach { (sym, res) ->
                         val plan = res.tradePlan ?: return@forEach
                         val isLong = plan.direction == MarketBias.BULLISH
                         Row(
@@ -578,7 +611,7 @@ fun DashboardScreen(
                                     onSelectSymbol(sym)
                                     onOpenChart()
                                 }
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -586,6 +619,41 @@ fun DashboardScreen(
                                 "$sym · ${if (isLong) "BUY" else "SELL"} (${res.status.label})",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = if (isLong) BullishGreen else BearishRed
+                            )
+                            Text(
+                                "E:${FormatUtils.formatPrice(plan.entryMid, sym)} TP:${FormatUtils.formatPrice(plan.takeProfit1, sym)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (developingWatchSetups.isNotEmpty()) {
+            item(key = "home_watchlist_developing") {
+                TerminalCard(borderColor = AmberWarn.copy(alpha = 0.45f)) {
+                    Text("Developing Watchlist Watch (${developingWatchSetups.size})", style = MaterialTheme.typography.titleSmall, color = AmberWarn)
+                    Spacer(Modifier.height(6.dp))
+                    developingWatchSetups.take(3).forEach { (sym, res) ->
+                        val plan = res.tradePlan ?: return@forEach
+                        val isLong = plan.direction == MarketBias.BULLISH
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectSymbol(sym)
+                                    onOpenChart()
+                                }
+                                .padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "$sym · ${if (isLong) "BUY" else "SELL"} (Watch)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = AmberWarn
                             )
                             Text(
                                 "E:${FormatUtils.formatPrice(plan.entryMid, sym)} TP:${FormatUtils.formatPrice(plan.takeProfit1, sym)}",

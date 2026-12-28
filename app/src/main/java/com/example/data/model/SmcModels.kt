@@ -83,9 +83,11 @@ data class FvgZone(
     val upper: Double,
     val lower: Double,
     val mitigation: MitigationStatus,
-    val mitigationPercent: Double
+    val mitigationPercent: Double,
+    val isInversion: Boolean = false
 ) {
     val midpoint: Double get() = (upper + lower) / 2.0
+    val consequentEncroachment: Double get() = midpoint
     val gapSize: Double get() = (upper - lower).coerceAtLeast(0.0)
 }
 
@@ -99,7 +101,9 @@ data class OrderBlock(
     val lower: Double,
     val relatedBreakId: String,
     val relatedBreakLabel: String,
-    val mitigation: MitigationStatus
+    val mitigation: MitigationStatus,
+    val tapCount: Int = 0,
+    val sweptLiquidity: Boolean = false
 )
 
 data class RejectionBlock(
@@ -122,7 +126,8 @@ data class BreakerBlock(
     val timeframe: String,
     val upper: Double,
     val lower: Double,
-    val mitigation: MitigationStatus
+    val mitigation: MitigationStatus,
+    val sweptBeforeBreak: Boolean = false
 )
 
 data class LiquidityLevel(
@@ -164,9 +169,21 @@ data class PremiumDiscountRange(
         }
     val zoneLabel: String
         get() = when {
-            rangePercent > 52.0 -> "Premium"
-            rangePercent < 48.0 -> "Discount"
+            rangePercent > 50.0 -> "Premium"
+            rangePercent < 50.0 -> "Discount"
             else -> "Equilibrium"
+        }
+    /** True when price sits in the institutional Optimal Trade Entry pocket (61.8%–79% retracement) for the given directional bias. */
+    fun isInOteFor(bias: MarketBias): Boolean = when (bias) {
+        MarketBias.BULLISH -> rangePercent in 21.0..38.2
+        MarketBias.BEARISH -> rangePercent in 61.8..79.0
+        else -> false
+    }
+    val oteLabel: String?
+        get() = when {
+            rangePercent in 21.0..38.2 -> "Bullish OTE (61.8%–79% retrace)"
+            rangePercent in 61.8..79.0 -> "Bearish OTE (61.8%–79% retrace)"
+            else -> null
         }
 }
 
@@ -210,7 +227,8 @@ data class SmcAnalysisResult(
     val displacements: List<DisplacementEvent>,
     val consolidation: Boolean,
     val summaryExplanation: String,
-    val atrValue: Double = 0.0
+    val atrValue: Double = 0.0,
+    val lastClosedCandleIndex: Int = 0
 ) {
     val latestBos: StructureEvent? get() = structureEvents.lastOrNull { it.type == StructureEventType.BOS }
     val latestChoch: StructureEvent? get() = structureEvents.lastOrNull { it.type == StructureEventType.CHOCH }

@@ -61,6 +61,9 @@ class PreferencesStore(private val context: Context) {
         val NOTIFS = booleanPreferencesKey("notifications_enabled")
         val WATCHLIST = stringSetPreferencesKey("signal_watchlist")
         val GUEST_DRAWINGS = stringPreferencesKey("guest_drawings_json")
+        val GUEST_TRADES = stringPreferencesKey("guest_trades_json")
+        val GUEST_ALERTS = stringPreferencesKey("guest_alerts_json")
+        val GUEST_ANALYSES = stringPreferencesKey("guest_analyses_json")
 
         val OV_VOL = booleanPreferencesKey("ov_vol")
         val OV_SWINGS = booleanPreferencesKey("ov_swings")
@@ -104,7 +107,7 @@ class PreferencesStore(private val context: Context) {
             watchlistSymbols = p[Keys.WATCHLIST] ?: emptySet(),
             overlays = ChartOverlaySettings(
                 showVolume = p[Keys.OV_VOL] ?: true,
-                showSwings = false,
+                showSwings = p[Keys.OV_SWINGS] ?: false,
                 showStructure = p[Keys.OV_STRUCT] ?: true,
                 showFvg = p[Keys.OV_FVG] ?: true,
                 showOrderBlocks = p[Keys.OV_OB] ?: true,
@@ -248,6 +251,114 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
+    val guestTradesFlow: Flow<List<com.example.data.model.JournalTrade>> = context.lkfxDataStore.data.map { p ->
+        decodeTradesJson(p[Keys.GUEST_TRADES])
+    }
+
+    suspend fun saveGuestTrade(trade: com.example.data.model.JournalTrade) {
+        val withId = if (trade.id.isBlank()) trade.copy(id = "local_tr_${UUID.randomUUID()}") else trade
+        context.lkfxDataStore.edit { p ->
+            val list = decodeTradesJson(p[Keys.GUEST_TRADES]).toMutableList()
+            list.add(0, withId)
+            p[Keys.GUEST_TRADES] = encodeTradesJson(list.take(150))
+        }
+    }
+
+    suspend fun updateGuestTrade(tradeId: String, updates: Map<String, Any?>) {
+        context.lkfxDataStore.edit { p ->
+            val list = decodeTradesJson(p[Keys.GUEST_TRADES]).map { t ->
+                if (t.id != tradeId) t else t.copy(
+                    status = (updates["status"] as? String) ?: t.status,
+                    stopLoss = (updates["stopLoss"] as? Number)?.toDouble() ?: t.stopLoss,
+                    takeProfit = (updates["takeProfit"] as? Number)?.toDouble() ?: t.takeProfit,
+                    positionSize = (updates["positionSize"] as? Number)?.toDouble() ?: t.positionSize,
+                    plannedRr = (updates["plannedRr"] as? Number)?.toDouble() ?: t.plannedRr,
+                    exitPrice = (updates["exitPrice"] as? Number)?.toDouble() ?: t.exitPrice,
+                    actualPnl = (updates["actualPnl"] as? Number)?.toDouble() ?: t.actualPnl,
+                    rMultiple = (updates["rMultiple"] as? Number)?.toDouble() ?: t.rMultiple,
+                    exitReason = (updates["exitReason"] as? String) ?: t.exitReason,
+                    lessonsLearned = (updates["lessonsLearned"] as? String) ?: t.lessonsLearned,
+                    exitTimeMs = (updates["exitTimeMs"] as? Number)?.toLong() ?: t.exitTimeMs
+                )
+            }
+            p[Keys.GUEST_TRADES] = encodeTradesJson(list)
+        }
+    }
+
+    suspend fun deleteGuestTrade(tradeId: String) {
+        context.lkfxDataStore.edit { p ->
+            val list = decodeTradesJson(p[Keys.GUEST_TRADES]).filterNot { it.id == tradeId }
+            p[Keys.GUEST_TRADES] = encodeTradesJson(list)
+        }
+    }
+
+    val guestAlertsFlow: Flow<List<com.example.data.model.PriceAlert>> = context.lkfxDataStore.data.map { p ->
+        decodeAlertsJson(p[Keys.GUEST_ALERTS])
+    }
+
+    suspend fun saveGuestAlert(alert: com.example.data.model.PriceAlert) {
+        val withId = if (alert.id.isBlank()) alert.copy(id = "local_al_${UUID.randomUUID()}") else alert
+        context.lkfxDataStore.edit { p ->
+            val list = decodeAlertsJson(p[Keys.GUEST_ALERTS]).toMutableList()
+            list.add(0, withId)
+            p[Keys.GUEST_ALERTS] = encodeAlertsJson(list.take(100))
+        }
+    }
+
+    suspend fun updateGuestAlert(alertId: String, updates: Map<String, Any?>) {
+        context.lkfxDataStore.edit { p ->
+            val list = decodeAlertsJson(p[Keys.GUEST_ALERTS]).map { a ->
+                if (a.id != alertId) a else a.copy(
+                    status = (updates["status"] as? String) ?: a.status,
+                    lastTriggeredAtMs = (updates["lastTriggeredAtMs"] as? Number)?.toLong() ?: a.lastTriggeredAtMs,
+                    triggerPrice = (updates["triggerPrice"] as? Number)?.toDouble() ?: a.triggerPrice
+                )
+            }
+            p[Keys.GUEST_ALERTS] = encodeAlertsJson(list)
+        }
+    }
+
+    suspend fun deleteGuestAlert(alertId: String) {
+        context.lkfxDataStore.edit { p ->
+            val list = decodeAlertsJson(p[Keys.GUEST_ALERTS]).filterNot { it.id == alertId }
+            p[Keys.GUEST_ALERTS] = encodeAlertsJson(list)
+        }
+    }
+
+    val guestAnalysesFlow: Flow<List<com.example.data.model.SavedAnalysis>> = context.lkfxDataStore.data.map { p ->
+        decodeAnalysesJson(p[Keys.GUEST_ANALYSES])
+    }
+
+    suspend fun saveGuestAnalysis(analysis: com.example.data.model.SavedAnalysis) {
+        val withId = if (analysis.id.isBlank()) analysis.copy(id = "local_an_${UUID.randomUUID()}") else analysis
+        context.lkfxDataStore.edit { p ->
+            val list = decodeAnalysesJson(p[Keys.GUEST_ANALYSES]).toMutableList()
+            list.add(0, withId)
+            p[Keys.GUEST_ANALYSES] = encodeAnalysesJson(list.take(80))
+        }
+    }
+
+    suspend fun deleteGuestAnalysis(analysisId: String) {
+        context.lkfxDataStore.edit { p ->
+            val list = decodeAnalysesJson(p[Keys.GUEST_ANALYSES]).filterNot { it.id == analysisId }
+            p[Keys.GUEST_ANALYSES] = encodeAnalysesJson(list)
+        }
+    }
+
+    suspend fun clearGuestData(
+        clearTrades: Boolean,
+        clearAlerts: Boolean,
+        clearDrawings: Boolean,
+        clearAnalyses: Boolean
+    ) {
+        context.lkfxDataStore.edit { p ->
+            if (clearTrades) p.remove(Keys.GUEST_TRADES)
+            if (clearAlerts) p.remove(Keys.GUEST_ALERTS)
+            if (clearDrawings) p.remove(Keys.GUEST_DRAWINGS)
+            if (clearAnalyses) p.remove(Keys.GUEST_ANALYSES)
+        }
+    }
+
     private fun decodeDrawingsJson(raw: String?): List<SavedDrawing> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
@@ -292,6 +403,185 @@ class PreferencesStore(private val context: Context) {
                 put("reversed", d.reversed)
             }
             arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeTradesJson(raw: String?): List<com.example.data.model.JournalTrade> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        com.example.data.model.JournalTrade(
+                            id = o.optString("id"),
+                            symbol = o.optString("symbol"),
+                            direction = o.optString("direction", "LONG"),
+                            status = o.optString("status", "OPEN"),
+                            entryPrice = o.optDouble("entryPrice", 0.0),
+                            stopLoss = o.optDouble("stopLoss", 0.0),
+                            takeProfit = o.optDouble("takeProfit", 0.0),
+                            exitPrice = if (o.has("exitPrice") && !o.isNull("exitPrice")) o.optDouble("exitPrice") else null,
+                            positionSize = o.optDouble("positionSize", 0.0),
+                            riskPercent = o.optDouble("riskPercent", 1.0),
+                            plannedRr = o.optDouble("plannedRr", 0.0),
+                            actualPnl = if (o.has("actualPnl") && !o.isNull("actualPnl")) o.optDouble("actualPnl") else null,
+                            rMultiple = if (o.has("rMultiple") && !o.isNull("rMultiple")) o.optDouble("rMultiple") else null,
+                            sessionName = o.optString("sessionName", "London"),
+                            timeframe = o.optString("timeframe", "M15"),
+                            strategy = o.optString("strategy", "SMC Liquidity Sweep"),
+                            setupNotes = o.optString("setupNotes"),
+                            entryReason = o.optString("entryReason"),
+                            exitReason = o.optString("exitReason"),
+                            lessonsLearned = o.optString("lessonsLearned"),
+                            followedRules = o.optBoolean("followedRules", true),
+                            followedRisk = o.optBoolean("followedRisk", true),
+                            screenshotUri = o.optString("screenshotUri").takeIf { it.isNotBlank() },
+                            signalId = o.optString("signalId").takeIf { it.isNotBlank() },
+                            entryTimeMs = o.optLong("entryTimeMs", 0L),
+                            exitTimeMs = if (o.has("exitTimeMs") && !o.isNull("exitTimeMs")) o.optLong("exitTimeMs") else null
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeTradesJson(list: List<com.example.data.model.JournalTrade>): String {
+        val arr = JSONArray()
+        list.forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", t.id)
+                    put("symbol", t.symbol)
+                    put("direction", t.direction)
+                    put("status", t.status)
+                    put("entryPrice", t.entryPrice)
+                    put("stopLoss", t.stopLoss)
+                    put("takeProfit", t.takeProfit)
+                    t.exitPrice?.let { put("exitPrice", it) }
+                    put("positionSize", t.positionSize)
+                    put("riskPercent", t.riskPercent)
+                    put("plannedRr", t.plannedRr)
+                    t.actualPnl?.let { put("actualPnl", it) }
+                    t.rMultiple?.let { put("rMultiple", it) }
+                    put("sessionName", t.sessionName)
+                    put("timeframe", t.timeframe)
+                    put("strategy", t.strategy)
+                    put("setupNotes", t.setupNotes)
+                    put("entryReason", t.entryReason)
+                    put("exitReason", t.exitReason)
+                    put("lessonsLearned", t.lessonsLearned)
+                    put("followedRules", t.followedRules)
+                    put("followedRisk", t.followedRisk)
+                    t.screenshotUri?.let { put("screenshotUri", it) }
+                    t.signalId?.let { put("signalId", it) }
+                    put("entryTimeMs", t.entryTimeMs)
+                    t.exitTimeMs?.let { put("exitTimeMs", it) }
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeAlertsJson(raw: String?): List<com.example.data.model.PriceAlert> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        com.example.data.model.PriceAlert(
+                            id = o.optString("id"),
+                            symbol = o.optString("symbol"),
+                            condition = o.optString("condition", "CROSS_ABOVE"),
+                            targetValue = o.optDouble("targetValue", 0.0),
+                            timeframe = o.optString("timeframe", "M15"),
+                            status = o.optString("status", "ACTIVE"),
+                            note = o.optString("note"),
+                            lastTriggeredAtMs = if (o.has("lastTriggeredAtMs") && !o.isNull("lastTriggeredAtMs")) o.optLong("lastTriggeredAtMs") else null,
+                            triggerPrice = if (o.has("triggerPrice") && !o.isNull("triggerPrice")) o.optDouble("triggerPrice") else null
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeAlertsJson(list: List<com.example.data.model.PriceAlert>): String {
+        val arr = JSONArray()
+        list.forEach { a ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", a.id)
+                    put("symbol", a.symbol)
+                    put("condition", a.condition)
+                    put("targetValue", a.targetValue)
+                    put("timeframe", a.timeframe)
+                    put("status", a.status)
+                    put("note", a.note)
+                    a.lastTriggeredAtMs?.let { put("lastTriggeredAtMs", it) }
+                    a.triggerPrice?.let { put("triggerPrice", it) }
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeAnalysesJson(raw: String?): List<com.example.data.model.SavedAnalysis> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        com.example.data.model.SavedAnalysis(
+                            id = o.optString("id"),
+                            symbol = o.optString("symbol"),
+                            directionTf = o.optString("directionTf", "H4"),
+                            middleTf = o.optString("middleTf", "H1"),
+                            entryTf = o.optString("entryTf", "M15"),
+                            bias = o.optString("bias", "UNCLEAR"),
+                            setupStatus = o.optString("setupStatus", "NO_TRADE"),
+                            provider = o.optString("provider", "GEMINI"),
+                            entryPrice = if (o.has("entryPrice") && !o.isNull("entryPrice")) o.optDouble("entryPrice") else null,
+                            stopLoss = if (o.has("stopLoss") && !o.isNull("stopLoss")) o.optDouble("stopLoss") else null,
+                            takeProfit = if (o.has("takeProfit") && !o.isNull("takeProfit")) o.optDouble("takeProfit") else null,
+                            riskReward = if (o.has("riskReward") && !o.isNull("riskReward")) o.optDouble("riskReward") else null,
+                            summary = o.optString("summary"),
+                            invalidation = o.optString("invalidation")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeAnalysesJson(list: List<com.example.data.model.SavedAnalysis>): String {
+        val arr = JSONArray()
+        list.forEach { a ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", a.id)
+                    put("symbol", a.symbol)
+                    put("directionTf", a.directionTf)
+                    put("middleTf", a.middleTf)
+                    put("entryTf", a.entryTf)
+                    put("bias", a.bias)
+                    put("setupStatus", a.setupStatus)
+                    put("provider", a.provider)
+                    a.entryPrice?.let { put("entryPrice", it) }
+                    a.stopLoss?.let { put("stopLoss", it) }
+                    a.takeProfit?.let { put("takeProfit", it) }
+                    a.riskReward?.let { put("riskReward", it) }
+                    put("summary", a.summary)
+                    put("invalidation", a.invalidation)
+                }
+            )
         }
         return arr.toString()
     }

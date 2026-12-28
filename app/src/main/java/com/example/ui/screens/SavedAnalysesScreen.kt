@@ -70,24 +70,39 @@ fun SavedAnalysesScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
 
-    if (isGuest) {
-        Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-            EmptyStateView(
-                icon = Icons.Outlined.BookmarkBorder,
-                title = "Cloud Analysis Archive",
-                message = "Sign in with Google to save MTF snapshots and Gemini AI reports to your account and review them anytime.",
-                actionLabel = "Sign in with Google",
-                onAction = onSignInRequest
-            )
-        }
-        return
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (isGuest) {
+            item {
+                TerminalCard(borderColor = CyanInfo.copy(alpha = 0.45f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Local Guest Archive", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = CyanInfo)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Snapshots & AI reports are saved locally on this device. Sign in with Google to sync across devices.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = onSignInRequest,
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Sign In")
+                        }
+                    }
+                }
+            }
+        }
         item {
             SectionHeader(
                 "Saved Analyses & AI Reports",

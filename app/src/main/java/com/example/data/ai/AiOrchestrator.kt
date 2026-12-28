@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import android.util.Log
 import com.example.core.FormatUtils
+import com.example.core.diagnoseAppCheckFailure
 import com.example.core.getAppCheckStatus
 import com.example.data.model.AiAnalysisReport
 import com.example.data.model.AiProviderConfig
@@ -223,11 +224,18 @@ class AiOrchestrator {
         }
     }
 
-    private fun formatGeminiError(e: Exception): String {
+    private suspend fun formatGeminiError(e: Exception): String {
         val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Gemini analysis failed."
         if ("app check" !in raw.lowercase()) return raw
         val status = getAppCheckStatus()
-        return "$raw\nProvider: ${status.mode.label} — ${status.detail}"
+        val diag = runCatching { diagnoseAppCheckFailure() }.getOrNull()
+        return buildString {
+            appendLine(raw)
+            append("Provider: ${status.mode.label} — ${status.detail}")
+            if (!diag.isNullOrBlank()) {
+                append("\nDiagnosis: $diag")
+            }
+        }
     }
 
     suspend fun analyzeWithTauric(
@@ -286,6 +294,7 @@ class AiOrchestrator {
         history: List<Pair<Boolean, String>>,
         quote: MarketQuote? = null,
         calendarEvents: List<EconomicEvent> = emptyList(),
+        directionSmcContext: SmcAnalysisResult? = null,
         onStreamChunk: (String) -> Unit
     ): Result<String> {
         return try {
@@ -296,8 +305,8 @@ class AiOrchestrator {
             val newsWarn = TradeLifecycleEngine.findUpcomingNewsWarning(s, calendarEvents, nowMs)
             val ctxHeader = buildString {
                 appendLine("Current Chart Context (respond like a 10-year institutional SMC/ICT trader):")
-                appendLine("Symbol: $s | Timeframe: ${smcContext.timeframe} | Price: ${FormatUtils.formatPrice(smcContext.currentPrice, s)} | ATR: ${FormatUtils.formatPrice(smcContext.atrValue, s)}")
-                appendLine("Bias: ${smcContext.bias.label} | Swing Bias: ${smcContext.swingSequenceBias.label} | Swings: ${smcContext.swingSequenceSummary} | Consolidation: ${smcContext.consolidation}")
+                appendLine("Symbol: $s | Entry Chart TF: ${smcContext.timeframe} | Price: ${FormatUtils.formatPrice(smcContext.currentPrice, s)} | ATR: ${FormatUtils.formatPrice(smcContext.atrValue, s)}")
+                appendLine("Entry Chart Bias: ${smcContext.bias.label} | Swing Bias: ${smcContext.swingSequenceBias.label} | Swings: ${smcContext.swingSequenceSummary} | Consolidation: ${smcContext.consolidation}")
                 appendLine("Session: $activeSessions | Killzone: $activeKz | FX Weekend Closed: ${SessionEngine.isFxWeekendClosed(nowMs)}")
                 if (newsWarn != null) appendLine("News Risk: $newsWarn")
                 quote?.spread?.takeIf { it > 0.0 }?.let { appendLine("Live Spread: ${FormatUtils.formatPrice(it, s)}") }
@@ -315,6 +324,20 @@ class AiOrchestrator {
                 }
                 smcContext.unmitigatedFvgs.takeLast(2).forEach {
                     appendLine("Unmitigated FVG: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)}")
+                }
+                directionSmcContext?.let { dir ->
+                    appendLine("Direction Chart (${dir.timeframe}): Bias ${dir.bias.label} | Swing Bias ${dir.swingSequenceBias.label} | Swings ${dir.swingSequenceSummary} | Consolidation ${dir.consolidation}")
+                    dir.latestBos?.let { appendLine("  Dir Latest BOS: ${it.explanation}") }
+                    dir.latestChoch?.let { appendLine("  Dir Latest CHOCH: ${it.explanation}") }
+                    dir.premiumDiscount?.let {
+                        appendLine("  Dir P/D Range: High ${FormatUtils.formatPrice(it.swingHigh, s)}, Low ${FormatUtils.formatPrice(it.swingLow, s)}, EQ ${FormatUtils.formatPrice(it.equilibrium, s)}, Zone ${it.zoneLabel} (${it.rangePercent.toInt()}%)")
+                    }
+                    dir.activeOrderBlocks.takeLast(2).forEach {
+                        appendLine("  Dir Active OB: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)}")
+                    }
+                    dir.unmitigatedFvgs.takeLast(2).forEach {
+                        appendLine("  Dir Unmitigated FVG: ${it.direction.label} ${FormatUtils.formatPrice(it.lower, s)}-${FormatUtils.formatPrice(it.upper, s)}")
+                    }
                 }
                 if (mtfContext != null) {
                     appendLine("DTF->ETF->CETF Status: ${mtfContext.status.label} (${mtfContext.config.directionTf.code}->${mtfContext.config.middleTf.code}->${mtfContext.config.entryTf.code})")

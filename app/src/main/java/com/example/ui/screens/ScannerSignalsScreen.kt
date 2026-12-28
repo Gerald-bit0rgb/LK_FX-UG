@@ -105,12 +105,22 @@ fun ScannerSignalsScreen(
 ) {
     val context = LocalContext.current
     var statusFilter by remember { mutableStateOf<SetupStatus?>(null) }
+    var classFilter by remember { mutableStateOf<com.example.data.model.AssetClass?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     var showAddPairDialog by remember { mutableStateOf(false) }
     var hasNotifPerm by remember { mutableStateOf(SignalNotificationHelper.hasNotificationPermission(context)) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasNotifPerm = granted
     }
-    val filtered = state.scannerRows.filter { statusFilter == null || it.mtf.status == statusFilter }
+    val filtered = remember(state.scannerRows, statusFilter, classFilter, searchQuery) {
+        val q = searchQuery.trim()
+        state.scannerRows.filter { row ->
+            (statusFilter == null || row.mtf.status == statusFilter) &&
+                (classFilter == null || row.instrument.assetClass == classFilter) &&
+                (q.isEmpty() || row.instrument.symbol.contains(q, ignoreCase = true) ||
+                    row.instrument.displayName.contains(q, ignoreCase = true))
+        }
+    }
     val watchedList = remember(watchlistSymbols) { watchlistSymbols.sorted() }
 
     LazyColumn(
@@ -295,9 +305,7 @@ fun ScannerSignalsScreen(
         // Active Chart Signal Card for the currently selected symbol
         state.mtfResult?.let { activeMtf ->
             item(key = "active_chart_signal") {
-                val activePlan = activeMtf.tradePlan ?: state.chartSignalPlan?.takeIf {
-                    activeMtf.symbol.equals(state.selectedSymbol, ignoreCase = true)
-                }
+                val activePlan = activeMtf.tradePlan
                 val border = when (activePlan?.direction) {
                     MarketBias.BULLISH -> BullishGreen.copy(alpha = 0.55f)
                     MarketBias.BEARISH -> BearishRed.copy(alpha = 0.55f)
@@ -376,6 +384,43 @@ fun ScannerSignalsScreen(
         }
 
         item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Filter scanned pairs (e.g. XAU, EUR, BTC, V75)...") },
+                singleLine = true,
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else null,
+                modifier = Modifier.fillMaxWidth().testTag("scanner_search_input")
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = classFilter == null,
+                    onClick = { classFilter = null },
+                    label = { Text("All Markets") },
+                    modifier = Modifier.height(48.dp)
+                )
+                com.example.data.model.AssetClass.entries.forEach { ac ->
+                    FilterChip(
+                        selected = classFilter == ac,
+                        onClick = { classFilter = if (classFilter == ac) null else ac },
+                        label = { Text(ac.label) },
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

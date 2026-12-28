@@ -389,7 +389,14 @@ fun SettingsProfileScreen(
         }
 
         item {
-            var balanceText by remember(prefs.accountBalance) { mutableStateOf(prefs.accountBalance.toInt().toString()) }
+            var balanceText by remember(prefs.accountBalance) {
+                val formatted = if (prefs.accountBalance % 1.0 == 0.0) {
+                    prefs.accountBalance.toLong().toString()
+                } else {
+                    prefs.accountBalance.toString()
+                }
+                mutableStateOf(formatted)
+            }
             var riskText by remember(prefs.riskPercent) { mutableStateOf(prefs.riskPercent.toString()) }
             var minRrText by remember(prefs.minRiskReward) { mutableStateOf(prefs.minRiskReward.toString()) }
             var savedConfirm by remember { mutableStateOf(false) }

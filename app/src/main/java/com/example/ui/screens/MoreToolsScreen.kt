@@ -158,6 +158,7 @@ fun MoreToolsHubScreen(
                     alertsState = alertsState,
                     notificationsState = notificationsState,
                     tzId = prefs.timezoneId,
+                    sessionLevelsBySymbol = marketState.sessionLevelsBySymbol,
                     onAddAlert = onAddAlert,
                     onToggleAlert = onToggleAlert,
                     onDeleteAlert = onDeleteAlert,

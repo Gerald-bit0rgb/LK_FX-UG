@@ -328,7 +328,7 @@ private fun MtfTab(
                             ) {
                                 Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Save Snapshot to Cloud")
+                                Text("Save Setup Snapshot")
                             }
                         } ?: Text(
                             "No chart-grounded trade plan meets required rules (${mtf.status.label}).",
@@ -419,6 +419,7 @@ private fun MtfTab(
             symbol = state.selectedSymbol,
             livePrice = state.selectedQuote?.price,
             plan = state.mtfResult?.tradePlan,
+            sessionLevels = state.sessionLevelsBySymbol[state.selectedSymbol] ?: state.sessionLevels,
             timeframeCode = state.mtfConfig.entryTf.code,
             onDismiss = { showAlertDialog = false },
             onCreate = {

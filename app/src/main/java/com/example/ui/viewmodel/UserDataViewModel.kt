@@ -105,41 +105,38 @@ class UserDataViewModel(
     private val _openTradeEvents = MutableSharedFlow<OpenTradeAlertEvent>(extraBufferCapacity = 16)
     val openTradeEvents: SharedFlow<OpenTradeAlertEvent> = _openTradeEvents.asSharedFlow()
 
-    fun evaluateAlerts(quotes: Map<String, MarketQuote>, notificationsEnabled: Boolean = true) {
+    fun evaluateAlerts(
+        quotes: Map<String, MarketQuote>,
+        notificationsEnabled: Boolean = true,
+        sessionLevelsBySymbol: Map<String, com.example.data.model.SessionLevelSet> = emptyMap()
+    ) {
         val alerts = (alertsState.value as? DataUiState.Success)?.data ?: return
         val now = System.currentTimeMillis()
         alerts.filter { it.status == "ACTIVE" && it.id !in triggeredGuard }.forEach { alert ->
-            val px = quotes[alert.symbol]?.price ?: return@forEach
-            val hit = when (alert.condition) {
-                "CROSS_ABOVE" -> px >= alert.targetValue && alert.targetValue > 0
-                "CROSS_BELOW" -> px <= alert.targetValue && alert.targetValue > 0
-                else -> false
+            val eval = TradeLifecycleEngine.evaluatePriceAlert(
+                alert = alert,
+                quote = quotes[alert.symbol],
+                sessionLevels = sessionLevelsBySymbol[alert.symbol]
+            ) ?: return@forEach
+            triggeredGuard.add(alert.id)
+            if (notificationsEnabled) {
+                _priceAlertEvents.tryEmit(PriceAlertTriggerEvent(alert.symbol, eval.title, eval.message))
             }
-            if (hit) {
-                triggeredGuard.add(alert.id)
-                val targetStr = FormatUtils.formatPrice(alert.targetValue, alert.symbol)
-                val pxStr = FormatUtils.formatPrice(px, alert.symbol)
-                val title = "${alert.symbol} Price Alert Triggered"
-                val msg = "${alert.condition.replace("_", " ")} $targetStr hit at $pxStr"
-                if (notificationsEnabled) {
-                    _priceAlertEvents.tryEmit(PriceAlertTriggerEvent(alert.symbol, title, msg))
-                }
-                viewModelScope.launch {
-                    repository.updateAlert(
-                        alert.id,
-                        mapOf(
-                            "status" to "TRIGGERED",
-                            "lastTriggeredAtMs" to now,
-                            "triggerPrice" to px
-                        )
+            viewModelScope.launch {
+                repository.updateAlert(
+                    alert.id,
+                    mapOf(
+                        "status" to "TRIGGERED",
+                        "lastTriggeredAtMs" to now,
+                        "triggerPrice" to eval.livePrice
                     )
-                    repository.addNotification(
-                        category = "ALERT",
-                        title = title,
-                        message = msg,
-                        symbol = alert.symbol
-                    )
-                }
+                )
+                repository.addNotification(
+                    category = "ALERT",
+                    title = eval.title,
+                    message = eval.message,
+                    symbol = alert.symbol
+                )
             }
         }
     }
@@ -299,6 +296,47 @@ class UserDataViewModel(
         }
     }
 
+    private var guestMigrationDone = false
+
+    fun migrateGuestRecords(
+        loadSnapshot: suspend () -> GuestMigrationSnapshot,
+        onClearMigrated: suspend (Boolean, Boolean, Boolean, Boolean) -> Unit
+    ) {
+        if (guestMigrationDone) return
+        guestMigrationDone = true
+        viewModelScope.launch {
+            val snap = runCatching { loadSnapshot() }.getOrNull() ?: return@launch
+            if (snap.isEmpty) return@launch
+            var migratedCount = 0
+            var tradesOk = snap.trades.isNotEmpty()
+            snap.trades.forEach { t ->
+                val res = repository.addTrade(t.copy(id = ""))
+                if (res.isSuccess) migratedCount++ else tradesOk = false
+            }
+            var alertsOk = snap.alerts.isNotEmpty()
+            snap.alerts.forEach { a ->
+                val res = repository.addAlert(a.copy(id = ""))
+                if (res.isSuccess) migratedCount++ else alertsOk = false
+            }
+            var drawingsOk = snap.drawings.isNotEmpty()
+            snap.drawings.forEach { d ->
+                val res = repository.addDrawing(d.copy(id = ""))
+                if (res.isSuccess) migratedCount++ else drawingsOk = false
+            }
+            var analysesOk = snap.analyses.isNotEmpty()
+            snap.analyses.forEach { an ->
+                val res = repository.saveAnalysis(an.copy(id = ""))
+                if (res.isSuccess) migratedCount++ else analysesOk = false
+            }
+            if (tradesOk || alertsOk || drawingsOk || analysesOk) {
+                onClearMigrated(tradesOk, alertsOk, drawingsOk, analysesOk)
+            }
+            if (migratedCount > 0) {
+                _actionMessage.value = "Synced $migratedCount local Guest item(s) to your Google cloud account."
+            }
+        }
+    }
+
     fun logSignalNotification(symbol: String, title: String, message: String) {
         viewModelScope.launch {
             repository.addNotification(
@@ -309,4 +347,14 @@ class UserDataViewModel(
             )
         }
     }
+}
+
+data class GuestMigrationSnapshot(
+    val trades: List<JournalTrade>,
+    val alerts: List<PriceAlert>,
+    val drawings: List<SavedDrawing>,
+    val analyses: List<SavedAnalysis>
+) {
+    val isEmpty: Boolean
+        get() = trades.isEmpty() && alerts.isEmpty() && drawings.isEmpty() && analyses.isEmpty()
 }

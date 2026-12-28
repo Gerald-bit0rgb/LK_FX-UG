@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -80,12 +82,30 @@ fun InteractiveCandlestickChart(
     isDailyOrHigher: Boolean = false,
     bidPrice: Double? = null,
     magnetSnap: Boolean = false,
-    resetSignal: Int = 0
+    resetSignal: Int = 0,
+    defaultVisibleCount: Float = 72f,
+    timeframeCode: String = ""
 ) {
-    var visibleCount by remember(symbol, resetSignal, candles.size > 0) { mutableFloatStateOf(72f) }
-    var scrollOffset by remember(symbol, resetSignal) { mutableFloatStateOf(0f) }
-    var crosshairIndex by remember(symbol, resetSignal) { mutableStateOf<Int?>(null) }
-    var pendingAnchor by remember { mutableStateOf<Pair<Double, Long>?>(null) }
+    LaunchedEffect(symbol, timeframeCode) {
+        onCrosshairCandle(null)
+    }
+    var visibleCount by remember(symbol, timeframeCode, resetSignal, defaultVisibleCount, candles.isNotEmpty()) {
+        mutableFloatStateOf(defaultVisibleCount)
+    }
+    var scrollOffset by remember(symbol, timeframeCode, resetSignal) { mutableFloatStateOf(0f) }
+    var crosshairIndex by remember(symbol, timeframeCode, resetSignal) { mutableStateOf<Int?>(null) }
+    var pendingAnchor by remember(symbol, timeframeCode, candles.firstOrNull()?.openTimeMs, activeDrawingTool) {
+        mutableStateOf<Pair<Double, Long>?>(null)
+    }
+    val indexByTime = remember(candles) {
+        candles.mapIndexed { idx, c -> c.openTimeMs to idx }.toMap()
+    }
+    val candleStepMs = remember(candles) {
+        if (candles.size < 2) 3_600_000L
+        else candles.zipWithNext { a, b -> b.openTimeMs - a.openTimeMs }
+            .filter { it > 0L }
+            .minOrNull() ?: 3_600_000L
+    }
 
     val fibLevels = listOf(0.0, 0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 1.0)
 
@@ -193,10 +213,27 @@ fun InteractiveCandlestickChart(
             val span = (hi - lo).coerceAtLeast(1e-9)
 
             fun priceToY(p: Double): Float = topPad + ((hi - p) / span * chartH).toFloat()
-            fun absIdxToX(idx: Int): Float = ((idx - startIdx) + 0.5f) * (chartW / slice.size)
+            fun absIdxToX(idx: Float): Float = ((idx - startIdx) + 0.5f) * (chartW / slice.size)
+            fun absIdxToX(idx: Int): Float = absIdxToX(idx.toFloat())
             fun timeToX(ts: Long): Float {
-                val nearest = candles.indexOfFirst { it.openTimeMs >= ts }.takeIf { it >= 0 } ?: candles.lastIndex
-                return absIdxToX(nearest)
+                indexByTime[ts]?.let { exact -> return absIdxToX(exact) }
+                val exactIdx = candles.indexOfFirst { it.openTimeMs >= ts }
+                return when {
+                    exactIdx == 0 && ts < candles.first().openTimeMs -> {
+                        val deltaCandles = (ts - candles.first().openTimeMs).toFloat() / candleStepMs.toFloat()
+                        absIdxToX(deltaCandles)
+                    }
+                    exactIdx >= 0 -> absIdxToX(exactIdx)
+                    else -> {
+                        val lastIdx = candles.lastIndex
+                        val deltaCandles = (ts - candles[lastIdx].openTimeMs).toFloat() / candleStepMs.toFloat()
+                        absIdxToX(lastIdx + deltaCandles)
+                    }
+                }
+            }
+            fun zoneStartX(ts: Long, fallbackIdx: Int): Float {
+                val mapped = indexByTime[ts] ?: fallbackIdx
+                return absIdxToX(mapped)
             }
 
             val candleStep = chartW / slice.size
@@ -204,7 +241,7 @@ fun InteractiveCandlestickChart(
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
             val labelPaint = Paint().apply {
                 color = android.graphics.Color.parseColor("#94A3B8")
-                textSize = 24f
+                textSize = if (size.height < 420f) 20f else 24f
                 isAntiAlias = true
                 typeface = android.graphics.Typeface.MONOSPACE
             }
@@ -223,147 +260,479 @@ fun InteractiveCandlestickChart(
                 )
             }
 
-            // Premium / Discount Overlay
-            if (overlays.showPremiumDiscount && smc?.premiumDiscount != null) {
-                val pd = smc.premiumDiscount
-                val eqY = priceToY(pd.equilibrium)
-                val highY = priceToY(pd.swingHigh).coerceIn(topPad, topPad + chartH)
-                val lowY = priceToY(pd.swingLow).coerceIn(topPad, topPad + chartH)
-                if (eqY > highY) {
-                    drawRect(VioletAi.copy(alpha = 0.045f), Offset(0f, highY), Size(chartW, eqY - highY))
-                }
-                if (lowY > eqY) {
-                    drawRect(CyanInfo.copy(alpha = 0.045f), Offset(0f, eqY), Size(chartW, lowY - eqY))
-                }
-                if (eqY in topPad..(topPad + chartH)) {
-                    drawLine(AmberWarn.copy(alpha = 0.55f), Offset(0f, eqY), Offset(chartW, eqY), strokeWidth = 1.5f, pathEffect = dashEffect)
-                    labelPaint.color = AmberWarn.toArgb()
-                    drawContext.canvas.nativeCanvas.drawText("EQ 50%", 10f, eqY - 6f, labelPaint)
-                    labelPaint.color = TextSecondary.toArgb()
-                }
-            }
-
-            // Fair Value Gaps (FVG) — distinct teal/magenta colors so they never blend with candles
-            if (overlays.showFvg && smc != null) {
-                smc.fvgs.takeLast(14).forEach { fvg ->
-                    if (fvg.mitigation == MitigationStatus.MITIGATED) return@forEach
-                    val x1 = absIdxToX(fvg.formationIndex).coerceIn(0f, chartW)
-                    val yTop = priceToY(fvg.upper).coerceIn(topPad, topPad + chartH)
-                    val yBot = priceToY(fvg.lower).coerceIn(topPad, topPad + chartH)
-                    if (yBot - yTop < 2f) return@forEach
-                    val c = if (fvg.direction == MarketBias.BULLISH) ChartFvgBull else ChartFvgBear
-                    val alpha = if (fvg.mitigation == MitigationStatus.PARTIAL) 0.12f else 0.22f
-                    drawRect(c.copy(alpha = alpha), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(12f), yBot - yTop))
-                    drawRect(c.copy(alpha = 0.55f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(12f), yBot - yTop), style = Stroke(1f))
-                    labelPaint.color = c.toArgb()
-                    drawContext.canvas.nativeCanvas.drawText("FVG (${fvg.mitigation.label})", x1 + 6f, yTop - 4f, labelPaint)
-                    labelPaint.color = TextSecondary.toArgb()
-                }
-            }
-
-            // Order Blocks (OB)
-            if (overlays.showOrderBlocks && smc != null) {
-                smc.orderBlocks.takeLast(8).forEach { ob ->
-                    if (ob.mitigation == MitigationStatus.MITIGATED) return@forEach
-                    val x1 = absIdxToX(ob.originIndex).coerceIn(0f, chartW)
-                    val yTop = priceToY(ob.upper).coerceIn(topPad, topPad + chartH)
-                    val yBot = priceToY(ob.lower).coerceIn(topPad, topPad + chartH)
-                    val c = if (ob.direction == MarketBias.BULLISH) CyanInfo else VioletAi
-                    drawRect(c.copy(alpha = 0.18f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(16f), (yBot - yTop).coerceAtLeast(6f)))
-                    drawRect(c.copy(alpha = 0.65f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(16f), (yBot - yTop).coerceAtLeast(6f)), style = Stroke(1.2f))
-                    labelPaint.color = c.toArgb()
-                    drawContext.canvas.nativeCanvas.drawText("OB (${ob.direction.label})", x1 + 6f, yTop + 18f, labelPaint)
-                    labelPaint.color = TextSecondary.toArgb()
-                }
-            }
-
-            // Rejection Blocks (RB)
-            if (overlays.showRejectionBlocks && smc != null) {
-                smc.rejectionBlocks.takeLast(6).forEach { rb ->
-                    if (rb.mitigation == MitigationStatus.MITIGATED) return@forEach
-                    val x1 = absIdxToX(rb.originIndex).coerceIn(0f, chartW)
-                    val yTop = priceToY(rb.upper).coerceIn(topPad, topPad + chartH)
-                    val yBot = priceToY(rb.lower).coerceIn(topPad, topPad + chartH)
-                    val c = if (rb.direction == MarketBias.BULLISH) BullishGreen else BearishRed
-                    drawRect(c.copy(alpha = 0.16f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(14f), (yBot - yTop).coerceAtLeast(6f)))
-                    drawRect(c.copy(alpha = 0.6f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(14f), (yBot - yTop).coerceAtLeast(6f)), style = Stroke(1.1f))
-                    labelPaint.color = c.toArgb()
-                    drawContext.canvas.nativeCanvas.drawText("RB (${rb.direction.label})", x1 + 6f, yTop + 16f, labelPaint)
-                    labelPaint.color = TextSecondary.toArgb()
-                }
-            }
-
-            // Breaker Blocks (BB)
-            if (overlays.showBreakerBlocks && smc != null) {
-                smc.breakerBlocks.takeLast(6).forEach { bb ->
-                    if (bb.mitigation == MitigationStatus.MITIGATED) return@forEach
-                    val x1 = absIdxToX(bb.originIndex).coerceIn(0f, chartW)
-                    val yTop = priceToY(bb.upper).coerceIn(topPad, topPad + chartH)
-                    val yBot = priceToY(bb.lower).coerceIn(topPad, topPad + chartH)
-                    val c = GoldAccent
-                    drawRect(c.copy(alpha = 0.18f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(14f), (yBot - yTop).coerceAtLeast(6f)))
-                    drawRect(c.copy(alpha = 0.65f), Offset(x1, yTop), Size((chartW - x1).coerceAtLeast(14f), (yBot - yTop).coerceAtLeast(6f)), style = Stroke(1.2f))
-                    labelPaint.color = c.toArgb()
-                    drawContext.canvas.nativeCanvas.drawText("BB (${bb.direction.label})", x1 + 6f, yTop + 16f, labelPaint)
-                    labelPaint.color = TextSecondary.toArgb()
-                }
-            }
-
-            // Swing Structure Labels (HH, HL, LH, LL) on confirmed swing points
-            if (overlays.showStructure && smc != null) {
-                val allSwings = smc.externalSwings.filter { it.confirmed }
-                allSwings.forEach { sw ->
-                    val x = absIdxToX(sw.index)
-                    val y = priceToY(sw.price)
-                    if (x in 0f..chartW && y in topPad..(topPad + chartH)) {
-                        val lbl = sw.label?.short ?: if (sw.type == SwingType.HIGH) "H" else "L"
-                        val col = if (sw.type == SwingType.HIGH) BullishGreen else BearishRed
-                        drawCircle(col, radius = 4f, center = Offset(x, y))
-                        labelPaint.color = col.toArgb()
-                        val textY = if (sw.type == SwingType.HIGH) y - 10f else y + 22f
-                        drawContext.canvas.nativeCanvas.drawText(lbl, x - 12f, textY, labelPaint)
+            // Clip all SMC overlays, candles, drawings, and signal overlays strictly inside the chart plot area
+            clipRect(left = 0f, top = topPad, right = chartW, bottom = topPad + chartH) {
+                // Premium / Discount Overlay
+                if (overlays.showPremiumDiscount && smc?.premiumDiscount != null) {
+                    val pd = smc.premiumDiscount
+                    val rawHighY = priceToY(pd.swingHigh)
+                    val rawLowY = priceToY(pd.swingLow)
+                    val eqY = priceToY(pd.equilibrium)
+                    val highY = rawHighY.coerceIn(topPad, topPad + chartH)
+                    val lowY = rawLowY.coerceIn(topPad, topPad + chartH)
+                    val eqClamped = eqY.coerceIn(topPad, topPad + chartH)
+                    if (eqClamped > highY) {
+                        drawRect(VioletAi.copy(alpha = 0.045f), Offset(0f, highY), Size(chartW, eqClamped - highY))
+                    }
+                    if (lowY > eqClamped) {
+                        drawRect(CyanInfo.copy(alpha = 0.045f), Offset(0f, eqClamped), Size(chartW, lowY - eqClamped))
+                    }
+                    if (rawHighY in topPad..(topPad + chartH)) {
+                        drawLine(VioletAi.copy(alpha = 0.35f), Offset(0f, rawHighY), Offset(chartW, rawHighY), strokeWidth = 1f, pathEffect = dashEffect)
+                    }
+                    if (rawLowY in topPad..(topPad + chartH)) {
+                        drawLine(CyanInfo.copy(alpha = 0.35f), Offset(0f, rawLowY), Offset(chartW, rawLowY), strokeWidth = 1f, pathEffect = dashEffect)
+                    }
+                    if (eqY in topPad..(topPad + chartH)) {
+                        drawLine(AmberWarn.copy(alpha = 0.6f), Offset(0f, eqY), Offset(chartW, eqY), strokeWidth = 1.5f, pathEffect = dashEffect)
+                        labelPaint.color = AmberWarn.toArgb()
+                        drawContext.canvas.nativeCanvas.drawText("EQ 50%", 10f, (eqY - 6f).coerceAtLeast(topPad + 16f), labelPaint)
                         labelPaint.color = TextSecondary.toArgb()
                     }
                 }
-            }
 
-            // Equal Liquidity Pools (EQH / EQL only — individual Swing High/Low lines & labels omitted)
-            if (overlays.showLiquidity && smc != null) {
-                smc.liquidityLevels
-                    .filter { it.equalCount >= 2 && !it.label.startsWith("Swing ") }
-                    .take(4)
-                    .forEach { lvl ->
-                        val y = priceToY(lvl.price)
+                // Helper to draw clean clipped rectangular SMC POIs (FVG, OB, RB, BB)
+                fun drawZoneBox(
+                    ts: Long,
+                    fallbackIdx: Int,
+                    upper: Double,
+                    lower: Double,
+                    color: Color,
+                    fillAlpha: Float,
+                    strokeWidth: Float,
+                    dashed: Boolean,
+                    labelText: String,
+                    midlinePrice: Double? = null
+                ) {
+                    val rawX1 = zoneStartX(ts, fallbackIdx)
+                    if (rawX1 >= chartW) return
+                    val x1 = rawX1.coerceAtLeast(0f)
+                    val boxW = (chartW - x1).coerceAtLeast(10f)
+
+                    val rawYTop = priceToY(upper)
+                    val rawYBot = priceToY(lower)
+                    if (rawYBot < topPad || rawYTop > topPad + chartH) return
+
+                    val yTop = rawYTop.coerceAtLeast(topPad)
+                    val yBot = rawYBot.coerceAtMost(topPad + chartH)
+                    val boxH = yBot - yTop
+                    if (boxH < 2f) return
+
+                    drawRect(color.copy(alpha = fillAlpha), Offset(x1, yTop), Size(boxW, boxH))
+                    drawRect(
+                        color.copy(alpha = 0.65f),
+                        Offset(x1, yTop),
+                        Size(boxW, boxH),
+                        style = Stroke(width = strokeWidth, pathEffect = if (dashed) dashEffect else null)
+                    )
+                    if (midlinePrice != null && boxH >= 10f) {
+                        val ceY = priceToY(midlinePrice).coerceIn(yTop, yBot)
+                        drawLine(color.copy(alpha = 0.7f), Offset(x1, ceY), Offset(x1 + boxW, ceY), strokeWidth = 1f, pathEffect = dashEffect)
+                    }
+                    labelPaint.color = color.toArgb()
+                    val textY = if (boxH >= 24f) yTop + 20f else (yTop - 5f).coerceAtLeast(topPad + 18f)
+                    val textX = (x1 + 6f).coerceAtMost(chartW - 90f)
+                    drawContext.canvas.nativeCanvas.drawText(labelText, textX, textY, labelPaint)
+                    labelPaint.color = TextSecondary.toArgb()
+                }
+
+                // Fair Value Gaps (FVG / Inversion IFVG) + 50% Consequent Encroachment midline
+                if (overlays.showFvg && smc != null) {
+                    smc.fvgs
+                        .filter { it.mitigation != MitigationStatus.MITIGATED }
+                        .takeLast(6)
+                        .forEach { fvg ->
+                            val c = if (fvg.direction == MarketBias.BULLISH) ChartFvgBull else ChartFvgBear
+                            val alpha = if (fvg.isInversion) 0.16f else if (fvg.mitigation == MitigationStatus.PARTIAL) 0.12f else 0.22f
+                            val tagPrefix = if (fvg.isInversion) "IFVG" else "FVG"
+                            drawZoneBox(
+                                ts = fvg.timestampMs,
+                                fallbackIdx = fvg.formationIndex,
+                                upper = fvg.upper,
+                                lower = fvg.lower,
+                                color = c,
+                                fillAlpha = alpha,
+                                strokeWidth = if (fvg.isInversion) 1.4f else 1f,
+                                dashed = fvg.isInversion,
+                                labelText = "$tagPrefix (${fvg.mitigation.label})",
+                                midlinePrice = fvg.consequentEncroachment
+                            )
+                        }
+                }
+
+                // Order Blocks (OB)
+                if (overlays.showOrderBlocks && smc != null) {
+                    smc.orderBlocks
+                        .filter { it.mitigation != MitigationStatus.MITIGATED }
+                        .takeLast(4)
+                        .forEach { ob ->
+                            val c = if (ob.direction == MarketBias.BULLISH) CyanInfo else VioletAi
+                            drawZoneBox(
+                                ts = ob.timestampMs,
+                                fallbackIdx = ob.originIndex,
+                                upper = ob.upper,
+                                lower = ob.lower,
+                                color = c,
+                                fillAlpha = 0.18f,
+                                strokeWidth = 1.2f,
+                                dashed = false,
+                                labelText = "OB (${ob.direction.label})"
+                            )
+                        }
+                }
+
+                // Rejection Blocks (RB)
+                if (overlays.showRejectionBlocks && smc != null) {
+                    smc.rejectionBlocks
+                        .filter { it.mitigation != MitigationStatus.MITIGATED }
+                        .takeLast(3)
+                        .forEach { rb ->
+                            val c = if (rb.direction == MarketBias.BULLISH) BullishGreen else BearishRed
+                            drawZoneBox(
+                                ts = rb.timestampMs,
+                                fallbackIdx = rb.originIndex,
+                                upper = rb.upper,
+                                lower = rb.lower,
+                                color = c,
+                                fillAlpha = 0.15f,
+                                strokeWidth = 1.1f,
+                                dashed = false,
+                                labelText = "RB (${rb.direction.label})"
+                            )
+                        }
+                }
+
+                // Breaker Blocks (BB)
+                if (overlays.showBreakerBlocks && smc != null) {
+                    smc.breakerBlocks
+                        .filter { it.mitigation != MitigationStatus.MITIGATED }
+                        .takeLast(3)
+                        .forEach { bb ->
+                            drawZoneBox(
+                                ts = bb.timestampMs,
+                                fallbackIdx = bb.originIndex,
+                                upper = bb.upper,
+                                lower = bb.lower,
+                                color = GoldAccent,
+                                fillAlpha = 0.18f,
+                                strokeWidth = 1.2f,
+                                dashed = true,
+                                labelText = "BB (${bb.direction.label})"
+                            )
+                        }
+                }
+
+                // Swing Structure Labels (HH, HL, LH, LL) and/or Raw Swing High/Low markers
+                if ((overlays.showStructure || overlays.showSwings) && smc != null) {
+                    val allSwings = smc.externalSwings.filter { it.confirmed }
+                    allSwings.forEach { sw ->
+                        val x = zoneStartX(sw.timestampMs, sw.index)
+                        val y = priceToY(sw.price)
+                        if (x in 0f..chartW && y in topPad..(topPad + chartH)) {
+                            val lbl = if (overlays.showStructure) {
+                                sw.label?.short ?: if (sw.type == SwingType.HIGH) "H" else "L"
+                            } else {
+                                if (sw.type == SwingType.HIGH) "H ${FormatUtils.formatPrice(sw.price, symbol)}"
+                                else "L ${FormatUtils.formatPrice(sw.price, symbol)}"
+                            }
+                            val col = if (sw.type == SwingType.HIGH) BullishGreen else BearishRed
+                            drawCircle(col, radius = if (overlays.showSwings) 5f else 4f, center = Offset(x, y))
+                            labelPaint.color = col.toArgb()
+                            val textY = if (sw.type == SwingType.HIGH) {
+                                (y - 10f).coerceAtLeast(topPad + 18f)
+                            } else {
+                                (y + 22f).coerceAtMost(topPad + chartH - 4f)
+                            }
+                            val textX = (x - 12f).coerceIn(4f, chartW - 56f)
+                            drawContext.canvas.nativeCanvas.drawText(lbl, textX, textY, labelPaint)
+                            if (overlays.showSwings && overlays.showStructure) {
+                                val priceY = if (sw.type == SwingType.HIGH) {
+                                    (textY - 18f).coerceAtLeast(topPad + 16f)
+                                } else {
+                                    (textY + 18f).coerceAtMost(topPad + chartH - 2f)
+                                }
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    FormatUtils.formatPrice(sw.price, symbol),
+                                    textX,
+                                    priceY,
+                                    labelPaint
+                                )
+                            }
+                            labelPaint.color = TextSecondary.toArgb()
+                        }
+                    }
+                }
+
+                // Liquidity Pools (EQH/EQL + structural swings; skip session tags when Session Levels layer draws them)
+                if (overlays.showLiquidity && smc != null) {
+                    val eqPools = smc.liquidityLevels.filter { it.equalCount >= 2 && !it.label.startsWith("Swing ") }
+                    val sessionInLiq = if (overlays.showSessionLevels) {
+                        emptyList()
+                    } else {
+                        smc.liquidityLevels.filter {
+                            it.label.contains("PDH") || it.label.contains("PDL") ||
+                                it.label.contains("PWH") || it.label.contains("PWL") ||
+                                it.label.contains("Asian") || it.label.contains("London")
+                        }
+                    }
+                    val swingFallback = if (eqPools.size < 2) {
+                        smc.liquidityLevels.filter { it.label.startsWith("Swing ") && !it.swept }.take(2)
+                    } else emptyList()
+
+                    (eqPools.take(4) + swingFallback + sessionInLiq.take(4))
+                        .distinctBy { it.id }
+                        .forEach { lvl ->
+                            val y = priceToY(lvl.price)
+                            if (y !in topPad..(topPad + chartH)) return@forEach
+                            val color = if (lvl.side.name == "BUY_SIDE") GoldAccent else CyanInfo
+                            drawLine(color.copy(alpha = if (lvl.swept) 0.3f else 0.75f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1.3f, pathEffect = dashEffect)
+                            labelPaint.color = if (lvl.side.name == "BUY_SIDE") android.graphics.Color.parseColor("#F2C94C") else android.graphics.Color.parseColor("#38BDF8")
+                            drawContext.canvas.nativeCanvas.drawText(
+                                if (lvl.swept) "${lvl.label} (swept)" else lvl.label,
+                                8f,
+                                (y - 5f).coerceAtLeast(topPad + 16f),
+                                labelPaint
+                            )
+                            labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
+                        }
+                }
+
+                // Session High/Low, PDH/PDL & PWH/PWL Levels
+                if (overlays.showSessionLevels) {
+                    listOf(
+                        "PWH" to sessionLevels.previousWeekHigh,
+                        "PWL" to sessionLevels.previousWeekLow,
+                        "PDH" to sessionLevels.previousDayHigh,
+                        "PDL" to sessionLevels.previousDayLow,
+                        "LON H" to sessionLevels.londonHigh,
+                        "LON L" to sessionLevels.londonLow,
+                        "ASIA H" to sessionLevels.asianHigh,
+                        "ASIA L" to sessionLevels.asianLow
+                    ).forEach { (tag, px) ->
+                        if (px == null) return@forEach
+                        val y = priceToY(px)
                         if (y !in topPad..(topPad + chartH)) return@forEach
-                        val color = if (lvl.side.name == "BUY_SIDE") GoldAccent else CyanInfo
-                        drawLine(color.copy(alpha = if (lvl.swept) 0.3f else 0.75f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1.3f, pathEffect = dashEffect)
-                        labelPaint.color = if (lvl.side.name == "BUY_SIDE") android.graphics.Color.parseColor("#F2C94C") else android.graphics.Color.parseColor("#38BDF8")
-                        drawContext.canvas.nativeCanvas.drawText(if (lvl.swept) "${lvl.label} (swept)" else lvl.label, 8f, y - 5f, labelPaint)
+                        val col = if (tag.startsWith("PW")) CyanInfo else AmberWarn
+                        drawLine(col.copy(alpha = 0.55f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1.1f, pathEffect = dashEffect)
+                        labelPaint.color = col.toArgb()
+                        drawContext.canvas.nativeCanvas.drawText(
+                            tag,
+                            (chartW - 92f).coerceAtLeast(8f),
+                            (y - 4f).coerceAtLeast(topPad + 16f),
+                            labelPaint
+                        )
                         labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
                     }
-            }
+                }
 
-            // Session High/Low & PDH/PDL Levels
-            if (overlays.showSessionLevels) {
-                listOf(
-                    "PDH" to sessionLevels.previousDayHigh,
-                    "PDL" to sessionLevels.previousDayLow,
-                    "LON H" to sessionLevels.londonHigh,
-                    "LON L" to sessionLevels.londonLow,
-                    "ASIA H" to sessionLevels.asianHigh,
-                    "ASIA L" to sessionLevels.asianLow
-                ).forEach { (tag, px) ->
-                    if (px == null) return@forEach
-                    val y = priceToY(px)
-                    if (y !in topPad..(topPad + chartH)) return@forEach
-                    drawLine(AmberWarn.copy(alpha = 0.5f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1f, pathEffect = dashEffect)
-                    labelPaint.color = android.graphics.Color.parseColor("#F59E0B")
-                    drawContext.canvas.nativeCanvas.drawText(tag, chartW - 88f, y - 4f, labelPaint)
+                // Candlesticks
+                slice.forEachIndexed { i, c ->
+                    val x = (i + 0.5f) * candleStep
+                    val col = if (c.bullish) BullishGreen else BearishRed
+                    val yHigh = priceToY(c.high)
+                    val yLow = priceToY(c.low)
+                    val yTop = priceToY(c.bodyTop)
+                    val yBot = priceToY(c.bodyBottom)
+                    val bHeight = (yBot - yTop).coerceAtLeast(2f)
+
+                    drawLine(col, Offset(x, yHigh), Offset(x, yLow), strokeWidth = 1.6f)
+                    drawRect(col, Offset(x - bodyWidth / 2f, yTop), Size(bodyWidth, bHeight))
+                }
+
+                // Structure Events (BOS / CHOCH / MSS) — distinct blue/orange palette
+                if (overlays.showStructure && smc != null) {
+                    smc.structureEvents
+                        .filter { it.tier == StructureTier.EXTERNAL }
+                        .takeLast(8)
+                        .forEach { ev ->
+                            val rawX1 = candles.getOrNull(ev.brokenSwingIndex)?.let { timeToX(it.openTimeMs) }
+                                ?: absIdxToX(ev.brokenSwingIndex)
+                            val rawX2 = zoneStartX(ev.timestampMs, ev.breakCandleIndex)
+                            if (rawX2 <= 0f || rawX1 >= chartW) return@forEach
+                            val x1 = rawX1.coerceIn(0f, chartW - 10f)
+                            val x2 = rawX2.coerceIn(x1 + 10f, chartW)
+                            val y = priceToY(ev.levelPrice)
+                            if (y !in topPad..(topPad + chartH)) return@forEach
+                            val col = if (ev.direction == MarketBias.BULLISH) ChartStructBull else ChartStructBear
+                            drawLine(col, Offset(x1, y), Offset(x2, y), strokeWidth = 2f)
+                            labelPaint.color = col.toArgb()
+                            val tag = if (ev.type == StructureEventType.MSS) "MSS" else ev.type.label
+                            drawContext.canvas.nativeCanvas.drawText(
+                                tag,
+                                ((x1 + x2) / 2f - 20f).coerceIn(4f, chartW - 56f),
+                                (y - 6f).coerceAtLeast(topPad + 16f),
+                                labelPaint
+                            )
+                            labelPaint.color = TextSecondary.toArgb()
+                        }
+                }
+
+                // User Saved Drawings (always visually distinct from candle green/red)
+                savedDrawings.forEach { d ->
+                    val color = if (d.drawingType == DrawingType.RECTANGLE.name && d.colorHex == 0xFF00E59BL) {
+                        ChartDrawBox
+                    } else {
+                        Color(d.colorHex)
+                    }
+                    when (d.drawingType) {
+                        DrawingType.HORIZONTAL_LINE.name -> {
+                            val y = priceToY(d.price1)
+                            if (y in topPad..(topPad + chartH)) {
+                                drawLine(color, Offset(0f, y), Offset(chartW, y), strokeWidth = 2.2f)
+                                labelPaint.color = color.toArgb()
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    d.label.ifBlank { FormatUtils.formatPrice(d.price1, symbol) },
+                                    12f,
+                                    (y - 6f).coerceAtLeast(topPad + 16f),
+                                    labelPaint
+                                )
+                                labelPaint.color = TextSecondary.toArgb()
+                            }
+                        }
+                        DrawingType.TRENDLINE.name -> {
+                            val p2 = d.price2 ?: return@forEach
+                            val t2 = d.time2Ms ?: return@forEach
+                            val x1 = timeToX(d.time1Ms)
+                            val x2 = timeToX(t2)
+                            if ((x1 < 0f && x2 < 0f) || (x1 > chartW && x2 > chartW)) return@forEach
+                            val y1 = priceToY(d.price1)
+                            val y2 = priceToY(p2)
+                            if ((y1 < topPad && y2 < topPad) || (y1 > topPad + chartH && y2 > topPad + chartH)) return@forEach
+                            drawLine(color, Offset(x1, y1), Offset(x2, y2), strokeWidth = 2.4f)
+                        }
+                        DrawingType.RECTANGLE.name -> {
+                            val p2 = d.price2 ?: return@forEach
+                            val t2 = d.time2Ms ?: return@forEach
+                            val x1 = minOf(timeToX(d.time1Ms), timeToX(t2))
+                            val x2 = maxOf(timeToX(d.time1Ms), timeToX(t2))
+                            if (x2 < 0f || x1 > chartW) return@forEach
+                            val rawY1 = minOf(priceToY(d.price1), priceToY(p2))
+                            val rawY2 = maxOf(priceToY(d.price1), priceToY(p2))
+                            if (rawY2 < topPad || rawY1 > topPad + chartH) return@forEach
+                            val cx1 = x1.coerceIn(0f, chartW)
+                            val cx2 = x2.coerceIn(0f, chartW)
+                            val cy1 = rawY1.coerceIn(topPad, topPad + chartH)
+                            val cy2 = rawY2.coerceIn(topPad, topPad + chartH)
+                            drawRect(color.copy(alpha = 0.14f), Offset(cx1, cy1), Size((cx2 - cx1).coerceAtLeast(8f), (cy2 - cy1).coerceAtLeast(4f)))
+                            drawRect(color, Offset(cx1, cy1), Size((cx2 - cx1).coerceAtLeast(8f), (cy2 - cy1).coerceAtLeast(4f)), style = Stroke(1.6f))
+                        }
+                        DrawingType.FIBONACCI.name -> {
+                            val p2 = d.price2 ?: return@forEach
+                            val t2 = d.time2Ms ?: d.time1Ms
+                            val x1 = timeToX(d.time1Ms)
+                            val x2 = timeToX(t2)
+                            val y1 = priceToY(d.price1)
+                            val y2 = priceToY(p2)
+                            if (maxOf(x1, x2) < 0f && minOf(x1, x2) < 0f && maxOf(y1, y2) < topPad) return@forEach
+                            val fibStartX = minOf(x1, x2).coerceIn(0f, chartW - 48f)
+                            // Diagonal anchor leg showing swing origin -> impulse end
+                            if (x1 in -chartW..(chartW * 2f) || x2 in -chartW..(chartW * 2f)) {
+                                drawLine(GoldAccent.copy(alpha = 0.55f), Offset(x1, y1), Offset(x2, y2), strokeWidth = 1.4f, pathEffect = dashEffect)
+                            }
+                            fibLevels.forEach { lvl ->
+                                val ratio = if (d.reversed) 1.0 - lvl else lvl
+                                // Anchor 0.0% at impulse end (p2) and 100.0% at origin (price1)
+                                val price = p2 - (p2 - d.price1) * ratio
+                                val y = priceToY(price)
+                                if (y !in topPad..(topPad + chartH)) return@forEach
+                                val fibCol = when {
+                                    lvl in 0.618..0.786 -> GoldAccent
+                                    lvl > 0.5 -> VioletAi
+                                    lvl < 0.5 -> CyanInfo
+                                    else -> AmberWarn
+                                }
+                                drawLine(fibCol.copy(alpha = 0.8f), Offset(fibStartX, y), Offset(chartW, y), strokeWidth = 1.4f, pathEffect = dashEffect)
+                                labelPaint.color = fibCol.toArgb()
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    "${String.format(java.util.Locale.US, "%.1f%%", lvl * 100)} (${FormatUtils.formatPrice(price, symbol)})",
+                                    (fibStartX + 4f).coerceAtMost(chartW - 120f),
+                                    (y - 4f).coerceAtLeast(topPad + 16f),
+                                    labelPaint
+                                )
+                            }
+                            labelPaint.color = TextSecondary.toArgb()
+                        }
+                    }
+                }
+
+                // Active Signal Levels (Entry, SL, TP1, TP2) + Shaded R:R Zone
+                activeTradePlan?.let { plan ->
+                    val yEntry = priceToY(plan.entryMid).coerceIn(topPad, topPad + chartH)
+                    val ySl = priceToY(plan.stopLoss).coerceIn(topPad, topPad + chartH)
+                    val yTp2 = priceToY(plan.takeProfit2).coerceIn(topPad, topPad + chartH)
+                    val riskTop = minOf(yEntry, ySl)
+                    val riskH = (maxOf(yEntry, ySl) - riskTop)
+                    if (riskH > 2f) {
+                        drawRect(ChartSignalSl.copy(alpha = 0.08f), Offset(0f, riskTop), Size(chartW, riskH))
+                    }
+                    val rewardTop = minOf(yEntry, yTp2)
+                    val rewardH = (maxOf(yEntry, yTp2) - rewardTop)
+                    if (rewardH > 2f) {
+                        drawRect(ChartSignalTp2.copy(alpha = 0.07f), Offset(0f, rewardTop), Size(chartW, rewardH))
+                    }
+
+                    val sidePrefix = if (plan.direction == MarketBias.BULLISH) "BUY" else "SELL"
+                    val signalLevels = listOf(
+                        Triple("$sidePrefix ENTRY", plan.entryMid, GoldAccent to GoldAccent.toArgb()),
+                        Triple("SL", plan.stopLoss, ChartSignalSl to ChartSignalSl.toArgb()),
+                        Triple("TP1", plan.takeProfit1, CyanInfo to CyanInfo.toArgb()),
+                        Triple("TP2", plan.takeProfit2, ChartSignalTp2 to ChartSignalTp2.toArgb())
+                    )
+                    val pillBgPaint = Paint().apply {
+                        color = android.graphics.Color.parseColor("#CC0B1118")
+                        isAntiAlias = true
+                    }
+                    val textBounds = android.graphics.Rect()
+                    signalLevels.forEachIndexed { idx, (tag, px, colors) ->
+                        val y = priceToY(px)
+                        val formatted = "$tag ${FormatUtils.formatPrice(px, symbol)}"
+                        labelPaint.color = colors.second
+                        labelPaint.getTextBounds(formatted, 0, formatted.length, textBounds)
+                        val pillW = textBounds.width() + 18f
+                        val pillH = 28f
+                        if (y in topPad..(topPad + chartH)) {
+                            drawLine(
+                                colors.first.copy(alpha = 0.92f),
+                                Offset(0f, y),
+                                Offset(chartW, y),
+                                strokeWidth = 2.2f,
+                                pathEffect = dashEffect
+                            )
+                            val pillTop = (y - pillH - 2f).coerceIn(topPad, topPad + chartH - pillH)
+                            drawContext.canvas.nativeCanvas.drawRoundRect(
+                                8f,
+                                pillTop,
+                                8f + pillW,
+                                pillTop + pillH,
+                                8f,
+                                8f,
+                                pillBgPaint
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(formatted, 16f, pillTop + 20f, labelPaint)
+                        } else {
+                            val arrowTag = if (y < topPad) "▲ $formatted" else "▼ $formatted"
+                            labelPaint.getTextBounds(arrowTag, 0, arrowTag.length, textBounds)
+                            val edgeW = textBounds.width() + 18f
+                            val edgeTop = if (y < topPad) topPad + 4f + idx * 30f else topPad + chartH - pillH - 4f - idx * 30f
+                            if (edgeTop in topPad..(topPad + chartH - pillH)) {
+                                drawContext.canvas.nativeCanvas.drawRoundRect(
+                                    8f,
+                                    edgeTop,
+                                    8f + edgeW,
+                                    edgeTop + pillH,
+                                    8f,
+                                    8f,
+                                    pillBgPaint
+                                )
+                                drawContext.canvas.nativeCanvas.drawText(arrowTag, 16f, edgeTop + 20f, labelPaint)
+                            }
+                        }
+                    }
                     labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
                 }
             }
 
-            // Volume histogram
+            // Volume histogram (drawn inside lower volume band below chartH)
             if (overlays.showVolume) {
                 val maxVol = slice.maxOf { it.volume }.coerceAtLeast(1e-9)
                 val volBase = size.height - bottomPad
@@ -373,172 +742,6 @@ fun InteractiveCandlestickChart(
                     val col = if (c.bullish) BullishGreen.copy(alpha = 0.25f) else BearishRed.copy(alpha = 0.25f)
                     drawRect(col, Offset(x - bodyWidth / 2f, volBase - vh), Size(bodyWidth, vh))
                 }
-            }
-
-            // Candlesticks
-            slice.forEachIndexed { i, c ->
-                val x = (i + 0.5f) * candleStep
-                val col = if (c.bullish) BullishGreen else BearishRed
-                val yHigh = priceToY(c.high)
-                val yLow = priceToY(c.low)
-                val yTop = priceToY(c.bodyTop)
-                val yBot = priceToY(c.bodyBottom)
-                val bHeight = (yBot - yTop).coerceAtLeast(2f)
-
-                drawLine(col, Offset(x, yHigh), Offset(x, yLow), strokeWidth = 1.6f)
-                drawRect(col, Offset(x - bodyWidth / 2f, yTop), Size(bodyWidth, bHeight))
-            }
-
-            // Structure Events (BOS / CHOCH / MSS) — distinct blue/orange palette
-            if (overlays.showStructure && smc != null) {
-                smc.structureEvents
-                    .filter { it.tier == StructureTier.EXTERNAL && it.breakCandleIndex in startIdx until endIdx }
-                    .takeLast(8)
-                    .forEach { ev ->
-                        val x1 = absIdxToX(ev.brokenSwingIndex).coerceIn(0f, chartW)
-                        val x2 = absIdxToX(ev.breakCandleIndex).coerceIn(x1 + 10f, chartW)
-                        val y = priceToY(ev.levelPrice)
-                        if (y !in topPad..(topPad + chartH)) return@forEach
-                        val col = if (ev.direction == MarketBias.BULLISH) ChartStructBull else ChartStructBear
-                        drawLine(col, Offset(x1, y), Offset(x2, y), strokeWidth = 2f)
-                        labelPaint.color = col.toArgb()
-                        val tag = if (ev.type == StructureEventType.MSS) "MSS" else ev.type.label
-                        drawContext.canvas.nativeCanvas.drawText(tag, (x1 + x2) / 2f - 20f, y - 6f, labelPaint)
-                        labelPaint.color = TextSecondary.toArgb()
-                    }
-            }
-
-            // User Saved Drawings (always visually distinct from candle green/red)
-            savedDrawings.forEach { d ->
-                val color = if (d.drawingType == DrawingType.RECTANGLE.name && d.colorHex == 0xFF00E59BL) {
-                    ChartDrawBox
-                } else {
-                    Color(d.colorHex)
-                }
-                when (d.drawingType) {
-                    DrawingType.HORIZONTAL_LINE.name -> {
-                        val y = priceToY(d.price1)
-                        if (y in topPad..(topPad + chartH)) {
-                            drawLine(color, Offset(0f, y), Offset(chartW, y), strokeWidth = 2.2f)
-                            labelPaint.color = color.toArgb()
-                            drawContext.canvas.nativeCanvas.drawText(d.label.ifBlank { FormatUtils.formatPrice(d.price1, symbol) }, 12f, y - 6f, labelPaint)
-                            labelPaint.color = TextSecondary.toArgb()
-                        }
-                    }
-                    DrawingType.TRENDLINE.name -> {
-                        val p2 = d.price2 ?: return@forEach
-                        val t2 = d.time2Ms ?: return@forEach
-                        drawLine(color, Offset(timeToX(d.time1Ms), priceToY(d.price1)), Offset(timeToX(t2), priceToY(p2)), strokeWidth = 2.4f)
-                    }
-                    DrawingType.RECTANGLE.name -> {
-                        val p2 = d.price2 ?: return@forEach
-                        val t2 = d.time2Ms ?: return@forEach
-                        val x1 = minOf(timeToX(d.time1Ms), timeToX(t2))
-                        val x2 = maxOf(timeToX(d.time1Ms), timeToX(t2))
-                        val y1 = minOf(priceToY(d.price1), priceToY(p2))
-                        val y2 = maxOf(priceToY(d.price1), priceToY(p2))
-                        drawRect(color.copy(alpha = 0.14f), Offset(x1, y1), Size((x2 - x1).coerceAtLeast(8f), (y2 - y1).coerceAtLeast(4f)))
-                        drawRect(color, Offset(x1, y1), Size((x2 - x1).coerceAtLeast(8f), (y2 - y1).coerceAtLeast(4f)), style = Stroke(1.6f))
-                    }
-                    DrawingType.FIBONACCI.name -> {
-                        val p2 = d.price2 ?: return@forEach
-                        val hiF = maxOf(d.price1, p2)
-                        val loF = minOf(d.price1, p2)
-                        val range = hiF - loF
-                        fibLevels.forEach { lvl ->
-                            val ratio = if (d.reversed) 1.0 - lvl else lvl
-                            val price = loF + range * ratio
-                            val y = priceToY(price)
-                            if (y !in topPad..(topPad + chartH)) return@forEach
-                            val fibCol = when {
-                                lvl in 0.618..0.786 -> GoldAccent
-                                lvl > 0.5 -> VioletAi
-                                lvl < 0.5 -> CyanInfo
-                                else -> AmberWarn
-                            }
-                            drawLine(fibCol.copy(alpha = 0.8f), Offset(0f, y), Offset(chartW, y), strokeWidth = 1.4f, pathEffect = dashEffect)
-                            labelPaint.color = fibCol.toArgb()
-                            drawContext.canvas.nativeCanvas.drawText("${String.format(java.util.Locale.US, "%.1f%%", lvl * 100)} (${FormatUtils.formatPrice(price, symbol)})", 10f, y - 4f, labelPaint)
-                        }
-                        labelPaint.color = TextSecondary.toArgb()
-                    }
-                }
-            }
-
-            // Active Signal Levels (Entry, SL, TP1, TP2) + Shaded R:R Zone
-            activeTradePlan?.let { plan ->
-                val yEntry = priceToY(plan.entryMid).coerceIn(topPad, topPad + chartH)
-                val ySl = priceToY(plan.stopLoss).coerceIn(topPad, topPad + chartH)
-                val yTp2 = priceToY(plan.takeProfit2).coerceIn(topPad, topPad + chartH)
-                val riskTop = minOf(yEntry, ySl)
-                val riskH = (maxOf(yEntry, ySl) - riskTop)
-                if (riskH > 2f) {
-                    drawRect(ChartSignalSl.copy(alpha = 0.08f), Offset(0f, riskTop), Size(chartW, riskH))
-                }
-                val rewardTop = minOf(yEntry, yTp2)
-                val rewardH = (maxOf(yEntry, yTp2) - rewardTop)
-                if (rewardH > 2f) {
-                    drawRect(ChartSignalTp2.copy(alpha = 0.07f), Offset(0f, rewardTop), Size(chartW, rewardH))
-                }
-
-                val sidePrefix = if (plan.direction == MarketBias.BULLISH) "BUY" else "SELL"
-                val signalLevels = listOf(
-                    Triple("$sidePrefix ENTRY", plan.entryMid, GoldAccent to GoldAccent.toArgb()),
-                    Triple("SL", plan.stopLoss, ChartSignalSl to ChartSignalSl.toArgb()),
-                    Triple("TP1", plan.takeProfit1, CyanInfo to CyanInfo.toArgb()),
-                    Triple("TP2", plan.takeProfit2, ChartSignalTp2 to ChartSignalTp2.toArgb())
-                )
-                val pillBgPaint = Paint().apply {
-                    color = android.graphics.Color.parseColor("#CC0B1118")
-                    isAntiAlias = true
-                }
-                val textBounds = android.graphics.Rect()
-                signalLevels.forEachIndexed { idx, (tag, px, colors) ->
-                    val y = priceToY(px)
-                    val formatted = "$tag ${FormatUtils.formatPrice(px, symbol)}"
-                    labelPaint.color = colors.second
-                    labelPaint.getTextBounds(formatted, 0, formatted.length, textBounds)
-                    val pillW = textBounds.width() + 18f
-                    val pillH = 28f
-                    if (y in topPad..(topPad + chartH)) {
-                        drawLine(
-                            colors.first.copy(alpha = 0.92f),
-                            Offset(0f, y),
-                            Offset(chartW, y),
-                            strokeWidth = 2.2f,
-                            pathEffect = dashEffect
-                        )
-                        val pillTop = (y - pillH - 2f).coerceIn(topPad, topPad + chartH - pillH)
-                        drawContext.canvas.nativeCanvas.drawRoundRect(
-                            8f,
-                            pillTop,
-                            8f + pillW,
-                            pillTop + pillH,
-                            8f,
-                            8f,
-                            pillBgPaint
-                        )
-                        drawContext.canvas.nativeCanvas.drawText(formatted, 16f, pillTop + 20f, labelPaint)
-                    } else {
-                        val arrowTag = if (y < topPad) "▲ $formatted" else "▼ $formatted"
-                        labelPaint.getTextBounds(arrowTag, 0, arrowTag.length, textBounds)
-                        val edgeW = textBounds.width() + 18f
-                        val edgeTop = if (y < topPad) topPad + 4f + idx * 30f else topPad + chartH - pillH - 4f - idx * 30f
-                        if (edgeTop in topPad..(topPad + chartH - pillH)) {
-                            drawContext.canvas.nativeCanvas.drawRoundRect(
-                                8f,
-                                edgeTop,
-                                8f + edgeW,
-                                edgeTop + pillH,
-                                8f,
-                                8f,
-                                pillBgPaint
-                            )
-                            drawContext.canvas.nativeCanvas.drawText(arrowTag, 16f, edgeTop + 20f, labelPaint)
-                        }
-                    }
-                }
-                labelPaint.color = android.graphics.Color.parseColor("#94A3B8")
             }
 
             // Live Bid line (if distinct from last price)

@@ -36,6 +36,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.Calendar
 import java.util.TimeZone
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -692,4 +694,398 @@ class LkFxEngineTest {
         assertTrue(report.disagreesWithEngine)
         assertTrue(report.missingConfirmations.isNotEmpty())
     }
+
+    @Test
+    fun `smc engine detects inversion fvg and exposes consequent encroachment`() {
+        val candles = listOf(
+            makeCandle(0, 100.0, 101.0, 99.0, 100.5),
+            makeCandle(1, 100.5, 108.0, 100.4, 107.5),
+            makeCandle(2, 107.5, 109.0, 105.0, 108.5), // Bullish FVG [101.0, 105.0], CE = 103.0
+            makeCandle(3, 108.5, 108.6, 100.0, 100.2), // Decisive close below 101.0 -> flips to bearish IFVG
+            makeCandle(4, 100.2, 100.8, 98.5, 99.0)
+        )
+        val fvgs = SmcEngine.detectFvgs(candles, "BTCUSDT", "H1", minGapPct = 0.01)
+        val ifvg = fvgs.firstOrNull { it.isInversion }
+        assertNotNull("Expected Inversion FVG after decisive close through bullish FVG", ifvg)
+        assertEquals(MarketBias.BEARISH, ifvg!!.direction)
+        assertEquals(103.0, ifvg.consequentEncroachment, 0.001)
+    }
+
+    @Test
+    fun `smc engine wires session PDH and PDL liquidity levels`() {
+        val sess = com.example.data.model.SessionLevelSet(
+            previousDayHigh = 120.0,
+            previousDayLow = 95.0,
+            previousWeekHigh = 125.0,
+            previousWeekLow = 90.0
+        )
+        val cfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2)
+        val res = SmcEngine.analyze("EURUSD", "H1", buildBullishSeries(), cfg, sessionLevels = sess)
+        assertTrue(res.liquidityLevels.any { it.label == "PDH (BSL)" && it.price == 120.0 })
+        assertTrue(res.liquidityLevels.any { it.label == "PDL (SSL)" && it.price == 95.0 })
+        assertTrue(res.liquidityLevels.any { it.label == "PWH (BSL)" && it.price == 125.0 })
+        assertTrue(res.liquidityLevels.any { it.label == "PWL (SSL)" && it.price == 90.0 })
+    }
+
+    @Test
+    fun `premium discount range enforces strict 50 pct and OTE zone checks`() {
+        val pd = com.example.data.model.PremiumDiscountRange(
+            swingHigh = 100.0,
+            swingLow = 0.0,
+            highTimeMs = 2L,
+            lowTimeMs = 1L,
+            currentPrice = 30.0,
+            tier = StructureTier.EXTERNAL
+        )
+        assertTrue(pd.isInOteFor(MarketBias.BULLISH)) // 0.618-0.786 retrace = 21.4..38.2
+        assertFalse(pd.isInOteFor(MarketBias.BEARISH))
+        assertEquals("Discount", pd.zoneLabel)
+
+        val eq = pd.copy(currentPrice = 50.0)
+        assertEquals("Equilibrium", eq.zoneLabel)
+    }
+
+    @Test
+    fun `stateful lifecycle never fires TP before fill and moves stop to breakeven after TP1`() {
+        val plan = TradePlan(
+            symbol = "EURUSD",
+            direction = MarketBias.BULLISH,
+            entryZoneLow = 100.0,
+            entryZoneHigh = 102.0,
+            entryMid = 101.0,
+            stopLoss = 97.0,
+            takeProfit = 111.0,
+            takeProfit1 = 106.0,
+            takeProfit2 = 111.0,
+            riskReward = 2.5,
+            riskRewardTp1 = 1.25,
+            riskRewardTp2 = 2.5,
+            invalidationLevel = 97.0,
+            timeframe = "H1",
+            evidence = listOf("BOS + FVG"),
+            invalidationReason = "Close below 97.0"
+        )
+        // Before entry is filled, hitting TP1 or TP2 MUST NOT fire target alerts
+        assertNull(TradeLifecycleEngine.evaluateStatefulMilestone(plan, 106.5, entryFilled = false))
+        assertNull(TradeLifecycleEngine.evaluateStatefulMilestone(plan, 112.0, entryFilled = false))
+        assertEquals(SignalMilestone.ENTRY_TRIGGERED, TradeLifecycleEngine.evaluateStatefulMilestone(plan, 101.0, entryFilled = false))
+
+        // After entry filled, TP1 triggers SL->BE signal
+        assertEquals(SignalMilestone.TP1_HIT, TradeLifecycleEngine.evaluateStatefulMilestone(plan, 106.5, entryFilled = true, tp1AlreadyHit = false))
+        // After TP1 hit, stop is trailed to entryMid (101.0), so dipping to 100.5 triggers SL_HIT (BE)
+        assertEquals(SignalMilestone.SL_HIT, TradeLifecycleEngine.evaluateStatefulMilestone(plan, 100.5, entryFilled = true, tp1AlreadyHit = true))
+        // Reaching TP2 after TP1 fires TP2_HIT
+        assertEquals(SignalMilestone.TP2_HIT, TradeLifecycleEngine.evaluateStatefulMilestone(plan, 111.2, entryFilled = true, tp1AlreadyHit = true))
+    }
+
+    @Test
+    fun `correlation warning and daily max loss circuit breaker detect portfolio risk`() {
+        val openEur = JournalTrade(id = "1", symbol = "EURUSD", direction = "LONG", status = "OPEN", entryPrice = 1.08, stopLoss = 1.075, takeProfit = 1.095)
+        val warn = TradeLifecycleEngine.evaluateCorrelationWarning("GBPUSD", MarketBias.BULLISH, listOf(openEur))
+        assertNotNull("Expected stacked short USD warning", warn)
+        assertTrue(warn!!.contains("SHORT USD"))
+
+        val noWarn = TradeLifecycleEngine.evaluateCorrelationWarning("USDCHF", MarketBias.BULLISH, listOf(openEur))
+        assertNull(noWarn)
+
+        val now = 1_780_000_000_000L
+        val lossTrades = listOf(
+            JournalTrade(id = "l1", symbol = "EURUSD", direction = "LONG", status = "LOSS", entryPrice = 1.08, stopLoss = 1.075, takeProfit = 1.095, actualPnl = -350.0, entryTimeMs = now - 10_000L, exitTimeMs = now - 5_000L)
+        )
+        assertTrue(TradeLifecycleEngine.isDailyLossLimitReached(lossTrades, accountBalance = 10_000.0, maxDailyLossPct = 3.0, nowMs = now))
+        assertFalse(TradeLifecycleEngine.isDailyLossLimitReached(lossTrades, accountBalance = 20_000.0, maxDailyLossPct = 3.0, nowMs = now))
+    }
+
+    @Test
+    fun `journal analytics computes expectancy commission and pair or session breakdowns`() {
+        val netPnl = JournalAnalytics.calculatePnl(
+            direction = "LONG",
+            entry = 100.0,
+            exit = 110.0,
+            size = 2.0,
+            contractSize = 1.0,
+            quoteToUsdRate = 1.0,
+            commission = 3.5
+        )
+        assertEquals(16.5, netPnl!!, 0.001)
+
+        val trades = listOf(
+            JournalTrade(id = "1", symbol = "EURUSD", sessionName = "London", direction = "LONG", status = "WIN", entryPrice = 1.08, stopLoss = 1.075, takeProfit = 1.095, actualPnl = 300.0, rMultiple = 3.0, strategy = "OB"),
+            JournalTrade(id = "2", symbol = "EURUSD", sessionName = "New York", direction = "SHORT", status = "LOSS", entryPrice = 1.09, stopLoss = 1.095, takeProfit = 1.075, actualPnl = -100.0, rMultiple = -1.0, strategy = "OB"),
+            JournalTrade(id = "3", symbol = "XAUUSD", sessionName = "London", direction = "LONG", status = "LOSS", entryPrice = 2400.0, stopLoss = 2390.0, takeProfit = 2430.0, actualPnl = -100.0, rMultiple = -1.0, strategy = "FVG")
+        )
+        val perf = JournalAnalytics.compute(trades)
+        // Expectancy ($) = (1/3)*300 - (2/3)*100 = 33.333
+        assertEquals(33.333, perf.expectancyUsd!!, 0.05)
+        // Expectancy (R) = (1/3)*3 - (2/3)*1 = 0.333
+        assertEquals(0.333, perf.expectancyR!!, 0.01)
+        assertEquals(2, perf.pairStats.size)
+        assertEquals("EURUSD", perf.pairStats.first().strategy)
+        assertEquals(2, perf.sessionStats.size)
+        assertEquals("London", perf.sessionStats.first().strategy)
+    }
+
+    @Test
+    fun `app check dummy error token decoder extracts underlying error and accepts valid JWT shape`() {
+        val dummyErrJson = """{"error":"reCAPTCHA Enterprise verification failed"}"""
+        val b64 = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(dummyErrJson.toByteArray())
+        assertEquals("reCAPTCHA Enterprise verification failed", com.example.core.extractDummyTokenError(b64))
+        assertNull(com.example.core.extractDummyTokenError("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2ln"))
+        assertEquals("Empty App Check token.", com.example.core.extractDummyTokenError(""))
+    }
+
+    @Test
+    fun `price alert evaluator triggers all 7 supported institutional alert conditions`() {
+        val quote = MarketQuote(
+            symbol = "EURUSD",
+            price = 1.0950,
+            changePercent24h = 2.4,
+            high24h = 1.0960,
+            low24h = 1.0800,
+            providerName = "OANDA Direct",
+            feedStatus = FeedStatus.LIVE
+        )
+        val sess = com.example.data.model.SessionLevelSet(
+            previousDayHigh = 1.0920,
+            previousDayLow = 1.0810,
+            londonHigh = 1.0940,
+            londonLow = 1.0820
+        )
+
+        assertNotNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a1", symbol = "EURUSD", condition = "CROSS_ABOVE", targetValue = 1.0940),
+            quote, sess
+        ))
+        assertNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a2", symbol = "EURUSD", condition = "CROSS_ABOVE", targetValue = 1.1000),
+            quote, sess
+        ))
+        assertNotNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a3", symbol = "EURUSD", condition = "CROSS_BELOW", targetValue = 1.0960),
+            quote, sess
+        ))
+        assertNotNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a4", symbol = "EURUSD", condition = "PCT_MOVE", targetValue = 2.0),
+            quote, sess
+        ))
+        assertNotNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a5", symbol = "EURUSD", condition = "PDH", targetValue = 0.0),
+            quote, sess
+        ))
+        assertNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a6", symbol = "EURUSD", condition = "PDL", targetValue = 0.0),
+            quote, sess
+        ))
+        assertNotNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a7", symbol = "EURUSD", condition = "SESSION_HIGH", targetValue = 0.0),
+            quote, sess
+        ))
+        val lowQuote = quote.copy(price = 1.0805)
+        assertNotNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a8", symbol = "EURUSD", condition = "PDL", targetValue = 0.0),
+            lowQuote, sess
+        ))
+        assertNotNull(TradeLifecycleEngine.evaluatePriceAlert(
+            com.example.data.model.PriceAlert(id = "a9", symbol = "EURUSD", condition = "SESSION_LOW", targetValue = 0.0),
+            lowQuote, sess
+        ))
+    }
+
+    @Test
+    fun `preferences store persists showSwings toggle and guest mode trades alerts and analyses`() = runBlocking {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val store = com.example.data.local.PreferencesStore(ctx)
+
+        store.updateOverlays(com.example.data.local.ChartOverlaySettings(showSwings = true))
+        val prefs = store.preferencesFlow.first()
+        assertTrue(prefs.overlays.showSwings)
+
+        val trade = JournalTrade(symbol = "XAUUSD", direction = "LONG", status = "OPEN", entryPrice = 2400.0, stopLoss = 2390.0, takeProfit = 2430.0)
+        store.saveGuestTrade(trade)
+        val trades = store.guestTradesFlow.first()
+        assertTrue(trades.any { it.symbol == "XAUUSD" && it.entryPrice == 2400.0 })
+
+        val alert = com.example.data.model.PriceAlert(symbol = "XAUUSD", condition = "PDH", targetValue = 0.0)
+        store.saveGuestAlert(alert)
+        val alerts = store.guestAlertsFlow.first()
+        assertTrue(alerts.any { it.symbol == "XAUUSD" && it.condition == "PDH" })
+
+        val analysis = com.example.data.model.SavedAnalysis(symbol = "XAUUSD", provider = "GEMINI", bias = "BULLISH", summary = "Test guest save")
+        store.saveGuestAnalysis(analysis)
+        val analyses = store.guestAnalysesFlow.first()
+        assertTrue(analyses.any { it.symbol == "XAUUSD" && it.summary == "Test guest save" })
+    }
+
+    @Test
+    fun `dual chart tick updater buckets direction H4 and entry M15 candles independently`() {
+        val baseH4 = 1_700_006_400_000L // aligned to 4h boundary (multiple of 14_400_000)
+        val stepM15 = 15L * 60_000L
+        val stepH4 = 240L * 60_000L
+
+        val dirInitial = listOf(
+            Candle(baseH4, baseH4 + stepH4 - 1L, 1.0800, 1.0820, 1.0790, 1.0810, closed = false)
+        )
+        val entryInitial = listOf(
+            Candle(baseH4, baseH4 + stepM15 - 1L, 1.0800, 1.0815, 1.0795, 1.0810, closed = false)
+        )
+
+        // Tick 20 minutes after baseH4: still inside the same H4 bar, but rolls M15 to a new candle
+        val tickTimeMs = baseH4 + 20L * 60_000L
+        val (dirAfter, dirRolled) = com.example.ui.viewmodel.DualChartTickUpdater.applyTickToCandles(
+            dirInitial, price = 1.0840, tickTimeMs = tickTimeMs, timeframe = Timeframe.H4
+        )
+        val (entryAfter, entryRolled) = com.example.ui.viewmodel.DualChartTickUpdater.applyTickToCandles(
+            entryInitial, price = 1.0840, tickTimeMs = tickTimeMs, timeframe = Timeframe.M15
+        )
+
+        assertFalse("H4 bar should remain open within same 4h bucket", dirRolled)
+        assertEquals(1, dirAfter.size)
+        assertEquals(1.0840, dirAfter.last().high, 0.00001)
+        assertEquals(1.0840, dirAfter.last().close, 0.00001)
+
+        assertTrue("M15 bar should roll into new 15m candle", entryRolled)
+        assertEquals(2, entryAfter.size)
+        assertTrue("Previous M15 bar must be marked closed on rollover", entryAfter.first().closed)
+        assertFalse(entryAfter.last().closed)
+        assertEquals(baseH4 + stepM15, entryAfter.last().openTimeMs)
+        assertEquals(1.0840, entryAfter.last().open, 0.00001)
+    }
+
+    @Test
+    fun `dual chart live candle updater detects rollover and closes previous bar`() {
+        val t0 = 1_700_000_000_000L
+        val step = 900_000L
+        val existing = listOf(
+            Candle(t0, t0 + step - 1L, 100.0, 102.0, 99.5, 101.0, closed = false)
+        )
+        val nextLive = Candle(t0 + step, t0 + 2 * step - 1L, 101.0, 101.8, 100.9, 101.6, closed = false)
+
+        val (updated, shouldRecompute) = com.example.ui.viewmodel.DualChartTickUpdater.applyLiveCandleUpdate(existing, nextLive)
+        assertTrue("Rollover must trigger SMC/session recomputation", shouldRecompute)
+        assertEquals(2, updated.size)
+        assertTrue("Previous candle should be finalized as closed", updated[0].closed)
+        assertEquals(101.6, updated[1].close, 0.0001)
+    }
+
+    @Test
+    fun `trade lifecycle extracts base and quote currencies for calendar pair filtering`() {
+        assertEquals(setOf("EUR", "JPY"), TradeLifecycleEngine.currenciesForSymbol("EURJPY"))
+        assertEquals(setOf("USD"), TradeLifecycleEngine.currenciesForSymbol("XAUUSD"))
+        assertEquals(setOf("USD"), TradeLifecycleEngine.currenciesForSymbol("BTCUSDT"))
+    }
+
+    @Test
+    fun `smc engine ignores minor lower high pullbacks so uptrend does not fire bogus mid-range BOS`() {
+        val cfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1)
+        val candles = listOf(
+            makeCandle(0, 98.0, 99.0, 97.5, 98.5),
+            makeCandle(1, 98.5, 100.0, 98.0, 99.5),
+            makeCandle(2, 99.5, 105.0, 99.0, 104.0),  // swing high 105
+            makeCandle(3, 104.0, 104.2, 101.0, 101.5),
+            makeCandle(4, 101.5, 101.8, 99.5, 100.5), // swing low 99.5
+            makeCandle(5, 100.5, 108.0, 100.0, 107.0), // BOS above 105 -> BULLISH
+            makeCandle(6, 107.0, 112.0, 106.5, 111.0), // Macro swing high 112.0
+            makeCandle(7, 111.0, 111.2, 107.5, 108.0),
+            makeCandle(8, 108.0, 108.2, 105.0, 105.5), // swing low 105.0
+            makeCandle(9, 105.5, 107.0, 105.2, 106.5),
+            makeCandle(10, 106.5, 109.0, 106.0, 108.0), // Lower high 109.0 (< 112.0)
+            makeCandle(11, 108.0, 108.2, 105.8, 106.2),
+            makeCandle(12, 106.2, 107.0, 105.6, 106.4), // confirms 109.0 as LH
+            makeCandle(13, 106.4, 110.2, 106.2, 110.0), // Recovers above LH 109.0 but STILL below 112.0!
+            makeCandle(14, 110.0, 110.5, 109.0, 109.5),
+            makeCandle(15, 109.5, 110.0, 108.8, 109.2)
+        )
+        val res = SmcEngine.analyze("EURUSD", "H4", candles, cfg)
+        val extBullEvents = res.structureEvents.filter { it.tier == StructureTier.EXTERNAL && it.direction == MarketBias.BULLISH }
+        assertEquals("Only the true macro break above 105.0 should appear, not mid-range 109.0", 1, extBullEvents.size)
+        assertEquals(105.0, extBullEvents.first().levelPrice, 0.001)
+    }
+
+    @Test
+    fun `xauusd contract size uses lots matching journal pnl calculation`() {
+        val quotes = mapOf(
+            "XAUUSD" to MarketQuote("XAUUSD", price = 2400.0, providerName = "OANDA", feedStatus = FeedStatus.LIVE)
+        )
+        // Balance $10,000 * 1% = $100 risk. Entry 2400.0 - SL 2390.0 = $10/oz risk -> 10 oz = 0.10 standard lots (100 oz/lot)
+        val plan = TradePlan(
+            symbol = "XAUUSD",
+            direction = MarketBias.BULLISH,
+            entryZoneLow = 2398.0,
+            entryZoneHigh = 2402.0,
+            entryMid = 2400.0,
+            stopLoss = 2390.0,
+            takeProfit = 2420.0,
+            takeProfit1 = 2410.0,
+            takeProfit2 = 2420.0,
+            riskReward = 2.0,
+            riskRewardTp1 = 1.0,
+            riskRewardTp2 = 2.0,
+            invalidationLevel = 2390.0,
+            timeframe = "M15",
+            evidence = listOf("BOS + FVG"),
+            invalidationReason = "Below 2390"
+        )
+        val recSize = TradeLifecycleEngine.calculateRecommendedSize("XAUUSD", plan, 10_000.0, 1.0, quotes)
+        assertEquals(0.10, recSize!!, 0.0001)
+        assertEquals("0.10 lots", TradeLifecycleEngine.formatLotBadge("XAUUSD", plan, 10_000.0, 1.0, quotes))
+
+        // At TP2 (2420.0, +$20/oz move), 0.10 lots * 100 oz * $20 = +$200.00 (2.0R)
+        val pnl = JournalAnalytics.calculatePnl(
+            direction = "LONG",
+            entry = 2400.0,
+            exit = 2420.0,
+            size = recSize,
+            contractSize = 100.0,
+            quoteToUsdRate = 1.0
+        )
+        assertEquals(200.0, pnl!!, 0.01)
+    }
+
+    @Test
+    fun `mtf engine rejects stale cetf choch older than 30 closed bars`() {
+        val cfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1, minFvgPct = 0.01)
+        val dtfBull = SmcEngine.analyze("BTCUSDT", "H4", buildBullishSeries(), cfg)
+        val mtfBull = SmcEngine.analyze("BTCUSDT", "H1", buildBullishSeries(), cfg)
+        val baseEtf = SmcEngine.analyze("BTCUSDT", "M1", buildBullishSeries(), cfg)
+
+        // Simulate an old CHOCH that happened 45 closed candles ago with no recent confirmation
+        val staleChoch = com.example.data.model.StructureEvent(
+            id = "stale_choch",
+            type = StructureEventType.CHOCH,
+            direction = MarketBias.BULLISH,
+            tier = StructureTier.INTERNAL,
+            levelPrice = 105.0,
+            breakPrice = 106.0,
+            breakCandleIndex = 10,
+            brokenSwingIndex = 6,
+            timestampMs = 1_700_000_000_000L,
+            timeframe = "M1",
+            method = BreakMethod.CANDLE_CLOSE,
+            explanation = "Stale bullish CHOCH"
+        )
+        val staleCtf = baseEtf.copy(
+            structureEvents = listOf(staleChoch),
+            lastClosedCandleIndex = 55
+        )
+        val res = MtfEngine.analyze(
+            symbol = "BTCUSDT",
+            config = MtfConfig(Timeframe.H4, Timeframe.H1, Timeframe.M1, requireEtfConfirmation = true, requirePdAlignment = false),
+            dtf = dtfBull,
+            mtf = mtfBull,
+            etf = staleCtf
+        )
+        assertEquals(SetupStatus.WAITING, res.status)
+        assertNull("Stale CHOCH (>30 closed bars old) must not produce an active plan", res.tradePlan)
+    }
+
+    @Test
+    fun `mtf chart trade plan achieves at least requested minRiskReward for TP2`() {
+        val cfg = SmcConfig(externalLeftBars = 2, externalRightBars = 2, internalLeftBars = 1, internalRightBars = 1, minFvgPct = 0.01)
+        val bullSmc = SmcEngine.analyze("BTCUSDT", "H1", buildBullishSeries(), cfg)
+        val plan = MtfEngine.buildChartTradePlan("BTCUSDT", bullSmc, minRiskReward = 2.5)
+        assertNotNull(plan)
+        assertTrue("TP2 R:R (${plan!!.riskRewardTp2}) must meet >= 2.5 requested minimum", plan.riskRewardTp2 >= 2.49)
+        assertTrue("TP1 must stay below TP2", plan.takeProfit1 < plan.takeProfit2)
+    }
 }
+

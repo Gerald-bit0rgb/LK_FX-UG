@@ -53,14 +53,23 @@ object MtfEngine {
         val extEvents = analysis.structureEvents.filter { it.tier == StructureTier.EXTERNAL }
         val relevantEvents = if (requireChochOrBosEvent) analysis.structureEvents else extEvents
 
+        val maxChochAgeBars = 30
+        val latestCandleIdx = maxOf(
+            analysis.lastClosedCandleIndex,
+            analysis.structureEvents.maxOfOrNull { it.breakCandleIndex } ?: 0
+        )
         val lastOppositeEvent = relevantEvents.lastOrNull { it.direction == oppositeBias }
         val lastAlignedChochOrMss = relevantEvents.lastOrNull {
-            it.direction == targetBias &&
+            val freshEnough = !requireChochOrBosEvent || (latestCandleIdx - it.breakCandleIndex) <= maxChochAgeBars
+            freshEnough &&
+                it.direction == targetBias &&
                 (it.type == StructureEventType.CHOCH || it.type == StructureEventType.MSS) &&
                 (lastOppositeEvent == null || it.timestampMs >= lastOppositeEvent.timestampMs)
         }
         val lastAlignedBos = extEvents.lastOrNull {
-            it.direction == targetBias &&
+            val freshEnough = !requireChochOrBosEvent || (latestCandleIdx - it.breakCandleIndex) <= maxChochAgeBars
+            freshEnough &&
+                it.direction == targetBias &&
                 it.type == StructureEventType.BOS &&
                 (lastOppositeEvent == null || it.timestampMs >= lastOppositeEvent.timestampMs)
         }
@@ -71,14 +80,14 @@ object MtfEngine {
 
         val swingsOpposite = seqBias == oppositeBias || (extBias == oppositeBias && lastAlignedChochOrMss == null)
 
-        // If this timeframe was printing opposite structure, ONLY a subsequent CHOCH/MSS flips it back
+        // If this timeframe was printing opposite structure, ONLY a subsequent fresh CHOCH/MSS flips it back
         if (lastAlignedChochOrMss != null) {
             val dispNote = if (lastAlignedChochOrMss.hasDisplacement) " with displacement" else ""
             return TfAlignment(
                 aligned = true,
                 opposite = false,
                 shiftedByChoch = true,
-                reason = "$tfCode printed ${targetBias.label} ${lastAlignedChochOrMss.type.label}$dispNote (swings: $seqText)"
+                reason = "$tfCode printed fresh ${targetBias.label} ${lastAlignedChochOrMss.type.label}$dispNote (swings: $seqText)"
             )
         }
 
@@ -100,14 +109,14 @@ object MtfEngine {
                     aligned = true,
                     opposite = false,
                     shiftedByChoch = conf.type == StructureEventType.CHOCH || conf.type == StructureEventType.MSS,
-                    reason = "$tfCode confirmed ${conf.tier.label} ${conf.direction.label} ${conf.type.label} (${expectedSeq}: $seqText)"
+                    reason = "$tfCode confirmed fresh ${conf.tier.label} ${conf.direction.label} ${conf.type.label} (${expectedSeq}: $seqText)"
                 )
             } else {
                 TfAlignment(
                     aligned = false,
                     opposite = false,
                     shiftedByChoch = false,
-                    reason = "Awaiting ${targetBias.label} CHOCH/MSS/BOS matching $expectedSeq on $tfCode (current: $seqText)"
+                    reason = "Awaiting fresh ${targetBias.label} CHOCH/MSS/BOS matching $expectedSeq on $tfCode (current: $seqText)"
                 )
             }
         }
@@ -235,17 +244,18 @@ object MtfEngine {
             required = config.requireEtfConfirmation
         )
 
-        // 5. Premium / Discount alignment
+        // 5. Strict Premium / Discount alignment (buy <= 50% Discount, sell >= 50% Premium) + OTE callout
         val pd = dtf.premiumDiscount ?: mtf.premiumDiscount
         val pdAligned = when (primaryBias) {
-            MarketBias.BULLISH -> pd != null && pd.rangePercent <= 55.0
-            MarketBias.BEARISH -> pd != null && pd.rangePercent >= 45.0
+            MarketBias.BULLISH -> pd != null && pd.rangePercent <= 50.0
+            MarketBias.BEARISH -> pd != null && pd.rangePercent >= 50.0
             else -> false
         }
+        val oteNote = if (pd != null && pd.isInOteFor(primaryBias)) " · ${pd.oteLabel}" else ""
         checks += ValidationCheck(
             "Premium / Discount zone",
             pdAligned,
-            if (pd != null) "Price in ${pd.zoneLabel} (${pd.rangePercent.toInt()}%)" else "No confirmed external range",
+            if (pd != null) "Price in ${pd.zoneLabel} (${pd.rangePercent.toInt()}%)$oteNote" else "No confirmed external dealing range",
             required = config.requirePdAlignment
         )
 
@@ -339,19 +349,19 @@ object MtfEngine {
 
     /**
      * Computes a chart-grounded trade plan directly from the active chart timeframe's SMC analysis
-     * so users always see actionable Buy/Sell Entry, SL, TP1, and TP2 levels on the Chart tab
-     * whenever the chart has directional structure.
+     * using the user's real minimum R:R setting.
      */
     fun buildChartTradePlan(
         symbol: String,
         smc: SmcAnalysisResult,
-        quote: MarketQuote? = null
+        quote: MarketQuote? = null,
+        minRiskReward: Double = 2.0
     ): TradePlan? {
         if (smc.bias != MarketBias.BULLISH && smc.bias != MarketBias.BEARISH) return null
         return buildTradePlan(
             symbol = symbol,
             bias = smc.bias,
-            config = MtfConfig(),
+            config = MtfConfig(minRiskReward = minRiskReward),
             dtf = smc,
             mtf = smc,
             etf = smc,
@@ -380,7 +390,12 @@ object MtfEngine {
         if (quote.feedStatus == FeedStatus.DELAYED) {
             return "Market closed or delayed reference quote — verify live broker spread before entry."
         }
-        val spread = quote.spread ?: return null
+        val spread = quote.spread
+        if (spread == null) {
+            return if (quote.isBackupProvider) {
+                "Backup live feed (bid/ask spread omitted) — verify broker spread before entry."
+            } else null
+        }
         if (spread > 0.0 && risk > 0.0 && spread > risk * 0.25) {
             val pct = (spread / risk * 100.0).toInt()
             return "Wide live spread (${FormatUtils.formatPrice(spread, symbol)}, ~$pct% of stop distance)."
@@ -402,16 +417,22 @@ object MtfEngine {
 
         val evidence = mutableListOf<String>()
         if (bias == MarketBias.BULLISH) {
-            val poiFvg = (etf.unmitigatedFvgs + mtf.unmitigatedFvgs)
-                .lastOrNull { it.direction == MarketBias.BULLISH && it.upper <= currentPrice * 1.02 }
-            val poiOb = (etf.activeOrderBlocks + mtf.activeOrderBlocks)
-                .lastOrNull { it.direction == MarketBias.BULLISH && it.upper <= currentPrice * 1.02 }
+            // Prefer nearest valid Bullish POI (swept-liquidity OB first, then FVG/IFVG with 50% CE refinement)
+            val candidateFvgs = (etf.unmitigatedFvgs + mtf.unmitigatedFvgs)
+                .filter { it.direction == MarketBias.BULLISH && it.lower <= currentPrice }
+                .sortedWith(compareBy({ it.isInversion }, { kotlin.math.abs(currentPrice - it.midpoint) }))
+            val candidateObs = (etf.activeOrderBlocks + mtf.activeOrderBlocks)
+                .filter { it.direction == MarketBias.BULLISH && it.lower <= currentPrice }
+                .sortedWith(compareBy({ !it.sweptLiquidity }, { it.tapCount }, { kotlin.math.abs(currentPrice - it.upper) }))
+            val poiFvg = candidateFvgs.firstOrNull()
+            val poiOb = candidateObs.firstOrNull()
 
             val rawLow = poiOb?.lower ?: poiFvg?.lower ?: etf.lastConfirmedSwingLow?.price ?: return null
             val rawHigh = poiOb?.upper ?: poiFvg?.upper ?: currentPrice
             val entryLow = minOf(rawLow, rawHigh)
             val entryHigh = maxOf(rawLow, rawHigh)
-            val entryMid = (entryLow + entryHigh) / 2.0
+            // Use 50% Consequent Encroachment for wide FVGs / midpoint for OBs
+            val entryMid = if (poiOb == null && poiFvg != null) poiFvg.consequentEncroachment else (entryLow + entryHigh) / 2.0
 
             val buffer = computeVolatilityBuffer(etf, mtf, entryMid, quote)
             val swingStop = etf.lastConfirmedSwingLow?.price ?: mtf.lastConfirmedSwingLow?.price ?: entryLow
@@ -431,12 +452,17 @@ object MtfEngine {
                     .forEach { add(it.price) }
             }.filter { it > entryMid + risk * 0.5 }.distinct().sorted()
 
-            val dtfHighTarget = dtf.lastConfirmedSwingHigh?.price?.takeIf { it > entryMid + risk * 0.5 }
+            val minRrTarget = entryMid + risk * maxOf(1.5, config.minRiskReward)
+            val dtfHighTarget = dtf.lastConfirmedSwingHigh?.price?.takeIf { it >= minRrTarget }
             val tp2 = dtfHighTarget
-                ?: structuralHighs.lastOrNull()
-                ?: (entryMid + risk * 3.0)
+                ?: structuralHighs.lastOrNull { it >= minRrTarget }
+                ?: (entryMid + risk * maxOf(3.0, config.minRiskReward + 0.5))
             val tp1Candidate = structuralHighs.firstOrNull { it >= entryMid + risk * 0.75 && it < tp2 * 0.9985 }
-            val tp1 = tp1Candidate ?: if (structuralHighs.isEmpty()) (entryMid + risk * 1.5) else (entryMid + (tp2 - entryMid) * 0.5)
+            val tp1 = tp1Candidate ?: if (structuralHighs.none { it < tp2 * 0.9985 }) {
+                (entryMid + risk * 1.5).coerceAtMost(entryMid + (tp2 - entryMid) * 0.6)
+            } else {
+                entryMid + (tp2 - entryMid) * 0.5
+            }
 
             val rr1 = calculateRiskReward(MarketBias.BULLISH, entryMid, stopLoss, tp1) ?: 0.0
             val rr2 = calculateRiskReward(MarketBias.BULLISH, entryMid, stopLoss, tp2) ?: return null
@@ -474,16 +500,20 @@ object MtfEngine {
                 spreadWarning = spreadWarn
             )
         } else {
-            val poiFvg = (etf.unmitigatedFvgs + mtf.unmitigatedFvgs)
-                .lastOrNull { it.direction == MarketBias.BEARISH && it.lower >= currentPrice * 0.98 }
-            val poiOb = (etf.activeOrderBlocks + mtf.activeOrderBlocks)
-                .lastOrNull { it.direction == MarketBias.BEARISH && it.lower >= currentPrice * 0.98 }
+            val candidateFvgs = (etf.unmitigatedFvgs + mtf.unmitigatedFvgs)
+                .filter { it.direction == MarketBias.BEARISH && it.upper >= currentPrice }
+                .sortedWith(compareBy({ it.isInversion }, { kotlin.math.abs(it.midpoint - currentPrice) }))
+            val candidateObs = (etf.activeOrderBlocks + mtf.activeOrderBlocks)
+                .filter { it.direction == MarketBias.BEARISH && it.upper >= currentPrice }
+                .sortedWith(compareBy({ !it.sweptLiquidity }, { it.tapCount }, { kotlin.math.abs(it.lower - currentPrice) }))
+            val poiFvg = candidateFvgs.firstOrNull()
+            val poiOb = candidateObs.firstOrNull()
 
             val rawHigh = poiOb?.upper ?: poiFvg?.upper ?: etf.lastConfirmedSwingHigh?.price ?: return null
             val rawLow = poiOb?.lower ?: poiFvg?.lower ?: currentPrice
             val entryLow = minOf(rawLow, rawHigh)
             val entryHigh = maxOf(rawLow, rawHigh)
-            val entryMid = (entryLow + entryHigh) / 2.0
+            val entryMid = if (poiOb == null && poiFvg != null) poiFvg.consequentEncroachment else (entryLow + entryHigh) / 2.0
 
             val buffer = computeVolatilityBuffer(etf, mtf, entryMid, quote)
             val swingStop = etf.lastConfirmedSwingHigh?.price ?: mtf.lastConfirmedSwingHigh?.price ?: entryHigh
@@ -503,12 +533,18 @@ object MtfEngine {
                     .forEach { add(it.price) }
             }.filter { it > 0.0 && it < entryMid - risk * 0.5 }.distinct().sortedDescending()
 
-            val dtfLowTarget = dtf.lastConfirmedSwingLow?.price?.takeIf { it > 0.0 && it < entryMid - risk * 0.5 }
+            val maxTp2Floor = (entryMid * 0.05).coerceAtLeast(1e-6)
+            val minRrTarget = entryMid - risk * maxOf(1.5, config.minRiskReward)
+            val dtfLowTarget = dtf.lastConfirmedSwingLow?.price?.takeIf { it > 0.0 && it <= minRrTarget }
             val tp2 = (dtfLowTarget
-                ?: structuralLows.lastOrNull()
-                ?: (entryMid - risk * 3.0).coerceAtLeast(entryMid * 0.05))
+                ?: structuralLows.lastOrNull { it > 0.0 && it <= minRrTarget }
+                ?: (entryMid - risk * maxOf(3.0, config.minRiskReward + 0.5)).coerceAtLeast(maxTp2Floor))
             val tp1Candidate = structuralLows.firstOrNull { it <= entryMid - risk * 0.75 && it > tp2 * 1.0015 }
-            val tp1 = tp1Candidate ?: if (structuralLows.isEmpty()) (entryMid - risk * 1.5).coerceAtLeast(tp2) else (entryMid - (entryMid - tp2) * 0.5)
+            val tp1 = tp1Candidate ?: if (structuralLows.none { it > tp2 * 1.0015 }) {
+                (entryMid - risk * 1.5).coerceAtLeast(entryMid - (entryMid - tp2) * 0.6)
+            } else {
+                entryMid - (entryMid - tp2) * 0.5
+            }
 
             val rr1 = calculateRiskReward(MarketBias.BEARISH, entryMid, stopLoss, tp1) ?: 0.0
             val rr2 = calculateRiskReward(MarketBias.BEARISH, entryMid, stopLoss, tp2) ?: return null
