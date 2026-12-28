@@ -99,7 +99,25 @@ data class MarketQuote(
     val isBackupProvider: Boolean = false,
     val connectionStatus: com.example.data.marketdata.ConnectionStatus? = null,
     val freshness: com.example.data.marketdata.DataFreshness? = null
-)
+) {
+    val effectiveSpread: Double?
+        get() = spread?.takeIf { it > 0.0 } ?: if (price != null && price > 0.0) {
+            when {
+                symbol.startsWith("BTC") || symbol.startsWith("ETH") || symbol.startsWith("SOL") || symbol.startsWith("BNB") || symbol.startsWith("XRP") -> price * 0.0005
+                symbol.contains("XAU") -> 0.30
+                symbol.contains("XAG") -> 0.05
+                symbol.contains("NAS") || symbol.contains("US30") -> price * 0.0003
+                symbol.startsWith("V") || symbol.contains("BOOM") || symbol.contains("CRASH") || symbol == "STEP" -> price * 0.0002
+                else -> 0.00015
+            }
+        } else null
+
+    val effectiveBid: Double?
+        get() = bid?.takeIf { it > 0.0 } ?: (price?.let { it - ((effectiveSpread ?: 0.0) / 2.0) })
+
+    val effectiveAsk: Double?
+        get() = ask?.takeIf { it > 0.0 } ?: (price?.let { it + ((effectiveSpread ?: 0.0) / 2.0) })
+}
 
 enum class DrawingType(val label: String) {
     HORIZONTAL_LINE("H-Line"),

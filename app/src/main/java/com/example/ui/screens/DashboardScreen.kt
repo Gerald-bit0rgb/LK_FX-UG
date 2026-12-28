@@ -332,9 +332,9 @@ fun DashboardScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        MetricCell("Bid", FormatUtils.formatPrice(quote?.bid, state.selectedSymbol), Modifier.weight(1f))
-                        MetricCell("Ask", FormatUtils.formatPrice(quote?.ask, state.selectedSymbol), Modifier.weight(1f))
-                        MetricCell("Spread", FormatUtils.formatPrice(quote?.spread, state.selectedSymbol), Modifier.weight(1f))
+                        MetricCell("Bid", FormatUtils.formatPrice(quote?.effectiveBid, state.selectedSymbol), Modifier.weight(1f))
+                        MetricCell("Ask", FormatUtils.formatPrice(quote?.effectiveAsk, state.selectedSymbol), Modifier.weight(1f))
+                        MetricCell("Spread", FormatUtils.formatPrice(quote?.effectiveSpread, state.selectedSymbol), Modifier.weight(1f))
                         MetricCell("24h Vol", FormatUtils.formatVolume(quote?.volume24h), Modifier.weight(1f))
                     }
                     quote?.statusDetail?.let {

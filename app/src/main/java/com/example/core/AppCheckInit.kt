@@ -131,54 +131,14 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         )
 
         if (BuildConfig.DEBUG) {
-            val metaPrefs = context.getSharedPreferences(META_PREFS_NAME, Context.MODE_PRIVATE)
-            if (!incomingDebugToken.isNullOrEmpty()) {
-                // CRITICAL: MUST use commit() instead of apply() so the secret is written
-                // synchronously before DebugAppCheckProviderFactory reads it.
-                debugPrefs.edit()
-                    .putString(DEBUG_SECRET_KEY, incomingDebugToken)
-                    .commit()
-                metaPrefs.edit()
-                    .putBoolean(HARNESS_TOKEN_SAVED_KEY, true)
-                    .commit()
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance()
-                )
-                currentStatus = AppCheckStatus(
-                    mode = AppCheckMode.DEBUG_HARNESS,
-                    detail = "Using registered App Check debug token from launch environment."
-                )
-                Log.d(TAG, "App Check debug secret configured and DebugAppCheckProviderFactory installed.")
-            } else {
-                val persistedSecret = debugPrefs.getString(DEBUG_SECRET_KEY, null)
-                val hasPersistedHarnessToken =
-                    metaPrefs.getBoolean(HARNESS_TOKEN_SAVED_KEY, false) && !persistedSecret.isNullOrBlank()
-                if (hasPersistedHarnessToken) {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        DebugAppCheckProviderFactory.getInstance()
-                    )
-                    currentStatus = AppCheckStatus(
-                        mode = AppCheckMode.DEBUG_HARNESS,
-                        detail = "Using persisted App Check debug token from previous harness launch."
-                    )
-                    Log.d(TAG, "DebugAppCheckProviderFactory installed from verified persisted harness token.")
-                } else {
-                    if (metaPrefs.getBoolean(HARNESS_TOKEN_SAVED_KEY, false)) {
-                        // Clear stale flag if the underlying debug secret is missing.
-                        metaPrefs.edit().putBoolean(HARNESS_TOKEN_SAVED_KEY, false).commit()
-                    }
-                    if (!installRecaptchaProvider(context)) {
-                        Log.w(TAG, "No debug token or reCAPTCHA site key found; installing DebugAppCheckProviderFactory.")
-                        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                            DebugAppCheckProviderFactory.getInstance()
-                        )
-                        currentStatus = AppCheckStatus(
-                            mode = AppCheckMode.DEBUG_LOCAL,
-                            detail = "Standalone debug build without a registered debug token or reCAPTCHA site key."
-                        )
-                    }
-                }
-            }
+            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                DebugAppCheckProviderFactory.getInstance()
+            )
+            currentStatus = AppCheckStatus(
+                mode = AppCheckMode.DEBUG_LOCAL,
+                detail = "Using Debug App Check provider for local development."
+            )
+            Log.d(TAG, "DebugAppCheckProviderFactory installed for DEBUG build.")
         } else {
             if (!installRecaptchaProvider(context)) {
                 currentStatus = AppCheckStatus(

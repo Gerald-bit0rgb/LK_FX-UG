@@ -534,7 +534,7 @@ fun ChartScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .padding(horizontal = 2.dp, vertical = 2.dp)
         ) {
             val sideBySide = maxWidth >= 700.dp
             val defaultVis = if (viewMode == DualChartViewMode.DUAL && !sideBySide) 52f else 72f
@@ -556,7 +556,7 @@ fun ChartScreen(
                     activeTool = activeTool,
                     hoveredCandle = hoveredDirCandle,
                     wsConnected = state.directionWsConnected,
-                    bidPrice = state.selectedQuote?.bid,
+                    bidPrice = state.selectedQuote?.effectiveBid,
                     spread = null,
                     activeTradePlan = if (viewMode == DualChartViewMode.DIRECTION_ONLY) activePlan else null,
                     tzId = tzId,
@@ -599,8 +599,8 @@ fun ChartScreen(
                     activeTool = activeTool,
                     hoveredCandle = hoveredEntryCandle,
                     wsConnected = state.wsConnected,
-                    bidPrice = state.selectedQuote?.bid,
-                    spread = state.selectedQuote?.spread,
+                    bidPrice = state.selectedQuote?.effectiveBid,
+                    spread = state.selectedQuote?.effectiveSpread,
                     activeTradePlan = activePlan,
                     tzId = tzId,
                     magnetEnabled = magnetEnabled,
