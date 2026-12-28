@@ -232,8 +232,7 @@ fun InteractiveCandlestickChart(
                 }
             }
             fun zoneStartX(ts: Long, fallbackIdx: Int): Float {
-                val mapped = indexByTime[ts] ?: fallbackIdx
-                return absIdxToX(mapped)
+                return timeToX(ts)
             }
 
             val candleStep = chartW / slice.size
@@ -542,24 +541,25 @@ fun InteractiveCandlestickChart(
                 // Structure Events (BOS / CHOCH / MSS) — distinct blue/orange palette
                 if (overlays.showStructure && smc != null) {
                     smc.structureEvents
-                        .filter { it.tier == StructureTier.EXTERNAL }
-                        .takeLast(8)
+                        .takeLast(10)
                         .forEach { ev ->
-                            val rawX1 = candles.getOrNull(ev.brokenSwingIndex)?.let { timeToX(it.openTimeMs) }
-                                ?: absIdxToX(ev.brokenSwingIndex)
-                            val rawX2 = zoneStartX(ev.timestampMs, ev.breakCandleIndex)
-                            if (rawX2 <= 0f || rawX1 >= chartW) return@forEach
-                            val x1 = rawX1.coerceIn(0f, chartW - 10f)
-                            val x2 = rawX2.coerceIn(x1 + 10f, chartW)
+                            val brokenSwing = (smc.externalSwings + smc.internalSwings).firstOrNull { it.index == ev.brokenSwingIndex }
+                            val swingTs = brokenSwing?.timestampMs ?: ev.timestampMs
+                            val rawX1 = timeToX(swingTs)
+                            val rawX2 = timeToX(ev.timestampMs)
+                            val x1 = rawX1.coerceAtMost(chartW)
+                            val x2 = rawX2.coerceAtMost(chartW + 200f)
                             val y = priceToY(ev.levelPrice)
-                            if (y !in topPad..(topPad + chartH)) return@forEach
+                            if (y !in (topPad - 20f)..(topPad + chartH + 20f)) return@forEach
                             val col = if (ev.direction == MarketBias.BULLISH) ChartStructBull else ChartStructBear
-                            drawLine(col, Offset(x1, y), Offset(x2, y), strokeWidth = 2f)
+                            val tierPrefix = if (ev.tier == StructureTier.INTERNAL) "i" else ""
+                            val tag = "$tierPrefix${if (ev.type == StructureEventType.MSS) "MSS" else ev.type.label}"
+                            
+                            drawLine(col, Offset(x1.coerceAtLeast(0f), y), Offset(x2.coerceAtMost(chartW), y), strokeWidth = if (ev.tier == StructureTier.EXTERNAL) 2.2f else 1.4f)
                             labelPaint.color = col.toArgb()
-                            val tag = if (ev.type == StructureEventType.MSS) "MSS" else ev.type.label
                             drawContext.canvas.nativeCanvas.drawText(
                                 tag,
-                                ((x1 + x2) / 2f - 20f).coerceIn(4f, chartW - 56f),
+                                ((x1 + x2) / 2f - 24f).coerceIn(4f, chartW - 60f),
                                 (y - 6f).coerceAtLeast(topPad + 16f),
                                 labelPaint
                             )
