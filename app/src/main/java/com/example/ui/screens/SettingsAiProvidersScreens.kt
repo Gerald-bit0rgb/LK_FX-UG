@@ -43,6 +43,7 @@ import com.example.core.FormatUtils
 import com.example.core.SignalNotificationHelper
 import com.example.core.TimeUtils
 import com.example.core.getAppCheckStatus
+import com.example.core.verifyAppCheckToken
 import com.example.data.local.AppPreferences
 import com.example.data.model.AiConnectionStatus
 import com.example.data.model.AiProviderConfig
@@ -87,6 +88,8 @@ fun AiProvidersScreen(
                 val isHealthy = appCheckStatus.mode == AppCheckMode.DEBUG_HARNESS || appCheckStatus.mode == AppCheckMode.RECAPTCHA
                 val pillColor = if (isHealthy) BullishGreen else AmberWarn
                 val pillBg = if (isHealthy) BullishGreenMuted else AmberContainer
+                var appCheckDiag by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+                var checkingAppCheck by remember { mutableStateOf(false) }
                 TerminalCard(borderColor = if (isHealthy) EmeraldPrimary.copy(alpha = 0.45f) else AmberWarn.copy(alpha = 0.45f)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
@@ -105,6 +108,28 @@ fun AiProvidersScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            checkingAppCheck = true
+                            verifyAppCheckToken { ok, message ->
+                                checkingAppCheck = false
+                                appCheckDiag = ok to message
+                            }
+                        },
+                        enabled = !checkingAppCheck,
+                        modifier = Modifier.testTag("verify_app_check_button").height(48.dp)
+                    ) {
+                        Text(if (checkingAppCheck) "Checking App Check…" else "Verify App Check")
+                    }
+                    appCheckDiag?.let { (ok, msg) ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (ok) BullishGreen else BearishRed
+                        )
+                    }
                 }
             } else {
                 TauricConfigCard(cfg, sessionKeys[cfg.slot].orEmpty(), onSaveTauric)

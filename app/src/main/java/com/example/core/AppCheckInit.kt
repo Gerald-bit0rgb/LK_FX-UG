@@ -42,6 +42,28 @@ private var currentStatus = AppCheckStatus(
 
 fun getAppCheckStatus(): AppCheckStatus = currentStatus
 
+/**
+ * On-demand diagnostic check for physical devices without Logcat access.
+ * Calls getAppCheckToken(false) once and reports success or the exact Firebase attestation error.
+ */
+fun verifyAppCheckToken(onResult: (ok: Boolean, message: String) -> Unit) {
+    try {
+        val status = currentStatus
+        FirebaseAppCheck.getInstance()
+            .getAppCheckToken(false)
+            .addOnSuccessListener { token ->
+                val remainingSec = ((token.expireTimeMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                onResult(true, "${status.mode.label} token issued (valid ~${remainingSec}s).")
+            }
+            .addOnFailureListener { e ->
+                val msg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                onResult(false, "${status.mode.label} token failed: $msg")
+            }
+    } catch (e: Exception) {
+        onResult(false, e.localizedMessage ?: "App Check verification error.")
+    }
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
