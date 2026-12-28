@@ -81,10 +81,16 @@ class WatchlistSignalWorker(
                 .putLong("ts_$sym", now)
                 .apply()
 
+            val statusLabel = when (res.status) {
+                SetupStatus.CONFIRMED -> "Confirmed ${plan.direction.label} Signal"
+                SetupStatus.DEVELOPING -> "Developing ${plan.direction.label} Setup"
+                else -> res.status.label
+            }
+
             SignalNotificationHelper.notifyTradeSignal(
                 context = applicationContext,
                 symbol = sym,
-                statusLabel = res.status.label,
+                statusLabel = statusLabel,
                 plan = plan
             )
             delay(200L)

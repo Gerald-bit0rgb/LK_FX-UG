@@ -13,8 +13,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.core.FormatUtils
+import com.example.core.SignalNotificationHelper
 import com.example.core.TimeUtils
 import com.example.data.local.AppPreferences
 import com.example.data.model.AiConnectionStatus
@@ -330,13 +333,31 @@ fun SettingsProfileScreen(
         }
 
         item {
+            val context = LocalContext.current
             TerminalCard {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("In-App Notifications", style = MaterialTheme.typography.titleMedium)
-                        Text("Alert triggers & analysis archives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text("Notifications Master Switch", style = MaterialTheme.typography.titleMedium)
+                        Text("Enable/disable background watchlist monitors & alerts", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
                     Switch(checked = prefs.notificationsEnabled, onCheckedChange = onNotificationsToggle)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("System Notification Categories (App Info):", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = CyanInfo)
+                Spacer(Modifier.height(4.dp))
+                Text("• Confirmed BUY/SELL Signals — Entry, SL, TP1, TP2 setups", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Text("• Developing Signals — Prospective structural patterns", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Text("• SL Movement Signals — Move SL to Break-Even (TP1 Hit)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Text("• Price Alerts — Crossing above / below targets", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Text("• Trade Lifecycle & Journal — Open positions & milestones", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { SignalNotificationHelper.openAppNotificationSettings(context) },
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Manage Categories in Android App Info")
                 }
             }
         }

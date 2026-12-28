@@ -10,7 +10,7 @@ import com.example.data.network.EconomicEvent
 
 enum class SignalMilestone(val label: String) {
     ENTRY_TRIGGERED("Entry Triggered"),
-    TP1_HIT("TP1 Hit — Move SL to Break-Even"),
+    TP1_HIT("SL Movement / Break-Even Signal (TP1 Hit)"),
     TP2_HIT("TP2 Target Reached"),
     SL_HIT("SL Hit — Setup Invalidated")
 }

@@ -22,9 +22,27 @@ import com.example.data.model.TradePlan
  */
 object SignalNotificationHelper {
 
-    private const val CHANNEL_ID = "lkfx_trade_signals"
-    private const val CHANNEL_NAME = "Trade Signals & Price Alerts"
-    private const val CHANNEL_DESC = "Notifications when watchlist pairs trigger BUY/SELL Entry, SL, TP1, TP2 signals or price alerts."
+    const val CHANNEL_CONFIRMED = "lkfx_chan_confirmed_signals"
+    const val CHANNEL_CONFIRMED_NAME = "Confirmed BUY/SELL Signals"
+    const val CHANNEL_CONFIRMED_DESC = "High-probability confirmed BUY and SELL trade setups with Entry, SL, TP1, and TP2."
+
+    const val CHANNEL_DEVELOPING = "lkfx_chan_developing_signals"
+    const val CHANNEL_DEVELOPING_NAME = "Developing Signals"
+    const val CHANNEL_DEVELOPING_DESC = "Early notifications when market structure or prospective trade setups are forming."
+
+    const val CHANNEL_SL_MOVEMENT = "lkfx_chan_sl_movement"
+    const val CHANNEL_SL_MOVEMENT_NAME = "SL Movement Signals"
+    const val CHANNEL_SL_MOVEMENT_DESC = "Alerts to move Stop Loss to Break-Even (TP1 Hit) or trail protective stop loss."
+
+    const val CHANNEL_ALERTS = "lkfx_chan_price_alerts"
+    const val CHANNEL_ALERTS_NAME = "Price Alerts"
+    const val CHANNEL_ALERTS_DESC = "Notifications when your custom price target levels are triggered."
+
+    const val CHANNEL_LIFECYCLE = "lkfx_chan_trade_lifecycle"
+    const val CHANNEL_LIFECYCLE_NAME = "Trade Lifecycle & Journal"
+    const val CHANNEL_LIFECYCLE_DESC = "Trade milestones, TP/SL target updates, and open journal trade tracking."
+
+    private val LEGACY_CHANNELS = listOf("lkfx_trade_signals", "lkfx_price_alerts", "lkfx_trade_lifecycle")
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -35,15 +53,66 @@ object SignalNotificationHelper {
         }
     }
 
+    fun openAppNotificationSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        } else {
+            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.fromParts("package", context.packageName, null)
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = CHANNEL_DESC
+            // Clean up old channels so stale names like "Trade Signals & Price Alerts" do not linger in App Info
+            for (oldId in LEGACY_CHANNELS) {
+                runCatching { mgr.deleteNotificationChannel(oldId) }
+            }
+
+            if (mgr.getNotificationChannel(CHANNEL_CONFIRMED) == null) {
+                val c = NotificationChannel(CHANNEL_CONFIRMED, CHANNEL_CONFIRMED_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = CHANNEL_CONFIRMED_DESC
                     enableVibration(true)
                 }
-                mgr.createNotificationChannel(channel)
+                mgr.createNotificationChannel(c)
+            }
+
+            if (mgr.getNotificationChannel(CHANNEL_DEVELOPING) == null) {
+                val c = NotificationChannel(CHANNEL_DEVELOPING, CHANNEL_DEVELOPING_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = CHANNEL_DEVELOPING_DESC
+                    enableVibration(true)
+                }
+                mgr.createNotificationChannel(c)
+            }
+
+            if (mgr.getNotificationChannel(CHANNEL_SL_MOVEMENT) == null) {
+                val c = NotificationChannel(CHANNEL_SL_MOVEMENT, CHANNEL_SL_MOVEMENT_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = CHANNEL_SL_MOVEMENT_DESC
+                    enableVibration(true)
+                }
+                mgr.createNotificationChannel(c)
+            }
+
+            if (mgr.getNotificationChannel(CHANNEL_ALERTS) == null) {
+                val c = NotificationChannel(CHANNEL_ALERTS, CHANNEL_ALERTS_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = CHANNEL_ALERTS_DESC
+                    enableVibration(true)
+                }
+                mgr.createNotificationChannel(c)
+            }
+
+            if (mgr.getNotificationChannel(CHANNEL_LIFECYCLE) == null) {
+                val c = NotificationChannel(CHANNEL_LIFECYCLE, CHANNEL_LIFECYCLE_NAME, NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = CHANNEL_LIFECYCLE_DESC
+                    enableVibration(true)
+                }
+                mgr.createNotificationChannel(c)
             }
         }
     }
@@ -84,7 +153,13 @@ object SignalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val targetChannel = if (statusLabel.contains("Developing", ignoreCase = true)) {
+            CHANNEL_DEVELOPING
+        } else {
+            CHANNEL_CONFIRMED
+        }
+
+        val notification = NotificationCompat.Builder(context, targetChannel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(summary)
@@ -121,7 +196,7 @@ object SignalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(message)
@@ -169,7 +244,13 @@ object SignalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val targetChannel = if (milestoneLabel.contains("SL", ignoreCase = true) || milestoneLabel.contains("Break-Even", ignoreCase = true) || milestoneLabel.contains("BE", ignoreCase = true)) {
+            CHANNEL_SL_MOVEMENT
+        } else {
+            CHANNEL_LIFECYCLE
+        }
+
+        val notification = NotificationCompat.Builder(context, targetChannel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(message)
@@ -218,7 +299,13 @@ object SignalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val targetChannel = if (milestoneLabel.contains("SL", ignoreCase = true) || milestoneLabel.contains("BE", ignoreCase = true) || milestoneLabel.contains("Break-Even", ignoreCase = true)) {
+            CHANNEL_SL_MOVEMENT
+        } else {
+            CHANNEL_LIFECYCLE
+        }
+
+        val notification = NotificationCompat.Builder(context, targetChannel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(message)

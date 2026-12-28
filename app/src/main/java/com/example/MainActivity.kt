@@ -128,6 +128,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Ensure all system notification channels are registered immediately in Android OS App Info
+        SignalNotificationHelper.ensureChannel(this)
+
         // STEP 1: Configure Firebase App Check with launch intent before UI or ViewModels.
         configureAppCheck(this, intent)
 
