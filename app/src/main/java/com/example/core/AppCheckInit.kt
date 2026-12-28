@@ -131,12 +131,24 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         )
 
         if (BuildConfig.DEBUG) {
+            if (!incomingDebugToken.isNullOrEmpty()) {
+                debugPrefs.edit()
+                    .putString(DEBUG_SECRET_KEY, incomingDebugToken)
+                    .commit()
+                currentStatus = AppCheckStatus(
+                    mode = AppCheckMode.DEBUG_HARNESS,
+                    detail = "Using registered App Check debug token from launch environment."
+                )
+                Log.d(TAG, "App Check debug secret saved from launch Intent.")
+            } else {
+                currentStatus = AppCheckStatus(
+                    mode = AppCheckMode.DEBUG_LOCAL,
+                    detail = "Using Debug App Check provider for local development."
+                )
+                Log.w(TAG, "No debug token found in launch Intent extra.")
+            }
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
-            )
-            currentStatus = AppCheckStatus(
-                mode = AppCheckMode.DEBUG_LOCAL,
-                detail = "Using Debug App Check provider for local development."
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed for DEBUG build.")
         } else {
