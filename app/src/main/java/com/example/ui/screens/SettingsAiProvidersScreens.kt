@@ -38,9 +38,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.core.AppCheckMode
 import com.example.core.FormatUtils
 import com.example.core.SignalNotificationHelper
 import com.example.core.TimeUtils
+import com.example.core.getAppCheckStatus
 import com.example.data.local.AppPreferences
 import com.example.data.model.AiConnectionStatus
 import com.example.data.model.AiProviderConfig
@@ -81,9 +83,13 @@ fun AiProvidersScreen(
         }
         items(configs, key = { it.slot.id }) { cfg ->
             if (cfg.slot == AiProviderSlot.GEMINI) {
-                TerminalCard(borderColor = EmeraldPrimary.copy(alpha = 0.45f)) {
+                val appCheckStatus = remember { getAppCheckStatus() }
+                val isHealthy = appCheckStatus.mode == AppCheckMode.DEBUG_HARNESS || appCheckStatus.mode == AppCheckMode.RECAPTCHA
+                val pillColor = if (isHealthy) BullishGreen else AmberWarn
+                val pillBg = if (isHealthy) BullishGreenMuted else AmberContainer
+                TerminalCard(borderColor = if (isHealthy) EmeraldPrimary.copy(alpha = 0.45f) else AmberWarn.copy(alpha = 0.45f)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = EmeraldPrimary)
                             Spacer(Modifier.width(8.dp))
                             Column {
@@ -91,11 +97,11 @@ fun AiProvidersScreen(
                                 Text("gemini-4-hydrogen (fallback: gemini-3.5-flash-lite)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                             }
                         }
-                        StatusPill("READY", BullishGreen, BullishGreenMuted, showDot = true)
+                        StatusPill(appCheckStatus.mode.label, pillColor, pillBg, showDot = true)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Authenticated automatically via Firebase App Check. Zero client-side API keys required.",
+                        "${appCheckStatus.detail} Zero client-side API keys required.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )

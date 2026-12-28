@@ -11,6 +11,7 @@ import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 
 private const val TAG = "AppCheckInit"
 
+// App Check contract keys defined by the Firebase SDK and runtime harness.
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
@@ -19,49 +20,120 @@ private const val HARNESS_TOKEN_SAVED_KEY = "harness_debug_token_saved"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 private const val PENDING_RECAPTCHA_PLACEHOLDER = "recaptcha-site-key-pending-publish"
 
+enum class AppCheckMode(val label: String) {
+    UNINITIALIZED("INITIALIZING"),
+    DEBUG_HARNESS("DEBUG · HARNESS"),
+    RECAPTCHA("RECAPTCHA LIVE"),
+    DEBUG_LOCAL("DEBUG · UNVERIFIED"),
+    MISSING_CONFIG("CONFIG MISSING"),
+    ERROR("INIT ERROR")
+}
+
+data class AppCheckStatus(
+    val mode: AppCheckMode,
+    val detail: String
+)
+
+@Volatile
+private var currentStatus = AppCheckStatus(
+    mode = AppCheckMode.UNINITIALIZED,
+    detail = "App Check has not initialized yet."
+)
+
+fun getAppCheckStatus(): AppCheckStatus = currentStatus
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context) ?: return
+            val app = FirebaseApp.initializeApp(context)
+            if (app == null) {
+                currentStatus = AppCheckStatus(
+                    mode = AppCheckMode.MISSING_CONFIG,
+                    detail = "FirebaseApp failed to initialize. Confirm app/google-services.json is bundled."
+                )
+                Log.e(TAG, currentStatus.detail)
+                return
+            }
         }
 
+        val incomingDebugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
+        // Avoid redundant provider re-installation on Activity rotation/recreation
+        // unless a new harness debug token arrived in the launch Intent.
+        if (incomingDebugToken.isNullOrEmpty() &&
+            currentStatus.mode != AppCheckMode.UNINITIALIZED &&
+            currentStatus.mode != AppCheckMode.ERROR
+        ) {
+            return
+        }
+
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        val debugPrefs = context.getSharedPreferences(
+            "$DEBUG_STORE_PREFIX$persistenceKey",
+            Context.MODE_PRIVATE
+        )
+
         if (BuildConfig.DEBUG) {
-            val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
             val metaPrefs = context.getSharedPreferences(META_PREFS_NAME, Context.MODE_PRIVATE)
-            if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
-                // Synchronous commit required before DebugAppCheckProviderFactory initializes.
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
+            if (!incomingDebugToken.isNullOrEmpty()) {
+                // CRITICAL: MUST use commit() instead of apply() so the secret is written
+                // synchronously before DebugAppCheckProviderFactory reads it.
+                debugPrefs.edit()
+                    .putString(DEBUG_SECRET_KEY, incomingDebugToken)
                     .commit()
                 metaPrefs.edit()
                     .putBoolean(HARNESS_TOKEN_SAVED_KEY, true)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
-                Log.d(TAG, "DebugAppCheckProviderFactory installed.")
-            } else if (metaPrefs.getBoolean(HARNESS_TOKEN_SAVED_KEY, false)) {
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance()
+                currentStatus = AppCheckStatus(
+                    mode = AppCheckMode.DEBUG_HARNESS,
+                    detail = "Using registered App Check debug token from launch environment."
                 )
-                Log.d(TAG, "DebugAppCheckProviderFactory installed from persisted harness token.")
-            } else if (!installRecaptchaProvider(context)) {
-                // Fallback only if no provisioned reCAPTCHA site key is bundled.
-                Log.w(TAG, "No debug token or reCAPTCHA site key found; installing DebugAppCheckProviderFactory.")
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance()
-                )
+                Log.d(TAG, "App Check debug secret configured and DebugAppCheckProviderFactory installed.")
+            } else {
+                val persistedSecret = debugPrefs.getString(DEBUG_SECRET_KEY, null)
+                val hasPersistedHarnessToken =
+                    metaPrefs.getBoolean(HARNESS_TOKEN_SAVED_KEY, false) && !persistedSecret.isNullOrBlank()
+                if (hasPersistedHarnessToken) {
+                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                        DebugAppCheckProviderFactory.getInstance()
+                    )
+                    currentStatus = AppCheckStatus(
+                        mode = AppCheckMode.DEBUG_HARNESS,
+                        detail = "Using persisted App Check debug token from previous harness launch."
+                    )
+                    Log.d(TAG, "DebugAppCheckProviderFactory installed from verified persisted harness token.")
+                } else {
+                    if (metaPrefs.getBoolean(HARNESS_TOKEN_SAVED_KEY, false)) {
+                        // Clear stale flag if the underlying debug secret is missing.
+                        metaPrefs.edit().putBoolean(HARNESS_TOKEN_SAVED_KEY, false).commit()
+                    }
+                    if (!installRecaptchaProvider(context)) {
+                        Log.w(TAG, "No debug token or reCAPTCHA site key found; installing DebugAppCheckProviderFactory.")
+                        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                            DebugAppCheckProviderFactory.getInstance()
+                        )
+                        currentStatus = AppCheckStatus(
+                            mode = AppCheckMode.DEBUG_LOCAL,
+                            detail = "Standalone debug build without a registered debug token or reCAPTCHA site key."
+                        )
+                    }
+                }
             }
         } else {
-            installRecaptchaProvider(context)
+            if (!installRecaptchaProvider(context)) {
+                currentStatus = AppCheckStatus(
+                    mode = AppCheckMode.MISSING_CONFIG,
+                    detail = "Release build is missing a valid recaptcha_site_key in firebase_applet_config.xml."
+                )
+            }
         }
     } catch (e: Exception) {
+        currentStatus = AppCheckStatus(
+            mode = AppCheckMode.ERROR,
+            detail = e.localizedMessage ?: "Failed to initialize Firebase App Check."
+        )
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
 }
@@ -83,6 +155,10 @@ private fun installRecaptchaProvider(context: Context): Boolean {
     }
     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+    )
+    currentStatus = AppCheckStatus(
+        mode = AppCheckMode.RECAPTCHA,
+        detail = "Attesting via reCAPTCHA Enterprise (Firebase App Check)."
     )
     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
     return true

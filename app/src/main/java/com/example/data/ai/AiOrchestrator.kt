@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import android.util.Log
 import com.example.core.FormatUtils
+import com.example.core.getAppCheckStatus
 import com.example.data.model.AiAnalysisReport
 import com.example.data.model.AiProviderConfig
 import com.example.data.model.AiProviderRunResult
@@ -218,8 +219,15 @@ class AiOrchestrator {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Gemini analysis failed", e)
-            AiProviderRunResult(AiProviderSlot.GEMINI, false, error = e.localizedMessage ?: "Gemini analysis failed.", latencyMs = System.currentTimeMillis() - start)
+            AiProviderRunResult(AiProviderSlot.GEMINI, false, error = formatGeminiError(e), latencyMs = System.currentTimeMillis() - start)
         }
+    }
+
+    private fun formatGeminiError(e: Exception): String {
+        val raw = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Gemini analysis failed."
+        if ("app check" !in raw.lowercase()) return raw
+        val status = getAppCheckStatus()
+        return "$raw\nProvider: ${status.mode.label} — ${status.detail}"
     }
 
     suspend fun analyzeWithTauric(
@@ -346,7 +354,7 @@ class AiOrchestrator {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Chart Q&A failed", e)
-            Result.failure(e)
+            Result.failure(IllegalStateException(formatGeminiError(e), e))
         }
     }
 
