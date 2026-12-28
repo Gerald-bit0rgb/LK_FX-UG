@@ -136,7 +136,7 @@ class DerivMarketClient(private val client: OkHttpClient) {
                             if (batchIdx > 0) delay(150L)
                             if (done.isCompleted) return@launch
                             chunk.forEach { (reqId, inst) ->
-                                val granularity = if (inst.assetClass == AssetClass.FOREX) 60 else 86400
+                                val granularity = if (inst.assetClass == AssetClass.FOREX || inst.assetClass == AssetClass.METALS || inst.assetClass == AssetClass.INDICES) 60 else 86400
                                 val payload = JSONObject()
                                     .put("ticks_history", inst.providerSymbol)
                                     .put("style", "candles")

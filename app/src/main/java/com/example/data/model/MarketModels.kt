@@ -218,12 +218,12 @@ object SupportedInstruments {
         Instrument("AUDNZD", "Aussie / Kiwi", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxAUDNZD", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "NZD"),
         Instrument("NZDJPY", "Kiwi / Yen", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxNZDJPY", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "JPY"),
         Instrument("GBPCHF", "Pound / Franc", AssetClass.FOREX, ProviderType.DERIV_PUBLIC, "frxGBPCHF", derivTf, "FX cross · live M1–D1 via Deriv WS (ECB fallback)", 100_000.0, "CHF"),
-        // Twelve Data (requires TWELVE_DATA_API_KEY via Secrets panel or GitHub Actions secret)
-        Instrument("XAUUSD", "Spot Gold / USD", AssetClass.METALS, ProviderType.TWELVE_DATA, "XAU/USD", allTf, "Spot Gold via Twelve Data (requires TWELVE_DATA_API_KEY)", 100.0, "USD"),
-        Instrument("SLV", "Silver ETF (XAGUSD)", AssetClass.METALS, ProviderType.TWELVE_DATA, "SLV", allTf, "Free-tier iShares Silver Trust ETF proxy (not spot XAG/USD oz price)", 1.0, "USD"),
-        Instrument("QQQ", "Nasdaq 100 ETF (NAS100)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "QQQ", allTf, "Free-tier ETF proxy for Nasdaq 100 (not futures points)", 1.0, "USD"),
-        Instrument("DIA", "Dow 30 ETF (US30)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "DIA", allTf, "Free-tier ETF proxy for Dow Jones 30 (not futures points)", 1.0, "USD"),
-        Instrument("SPY", "S&P 500 ETF (SPX500)", AssetClass.INDICES, ProviderType.TWELVE_DATA, "SPY", allTf, "Free-tier ETF proxy for S&P 500 (not futures points)", 1.0, "USD")
+        // Metals & Indices (Live intraday M1–D1 via Deriv Public WebSocket)
+        Instrument("XAUUSD", "Spot Gold / USD", AssetClass.METALS, ProviderType.DERIV_PUBLIC, "frxXAUUSD", derivTf, "Spot Gold · live M1–D1 via Deriv WS", 100.0, "USD"),
+        Instrument("SLV", "Spot Silver / USD", AssetClass.METALS, ProviderType.DERIV_PUBLIC, "frxXAGUSD", derivTf, "Spot Silver · live M1–D1 via Deriv WS", 5000.0, "USD"),
+        Instrument("QQQ", "Nasdaq 100 Index", AssetClass.INDICES, ProviderType.DERIV_PUBLIC, "OTC_NDX", derivTf, "Nasdaq 100 Index · live M1–D1 via Deriv WS", 1.0, "USD"),
+        Instrument("DIA", "Dow Jones 30 Index", AssetClass.INDICES, ProviderType.DERIV_PUBLIC, "OTC_DJI", derivTf, "Dow Jones 30 Index · live M1–D1 via Deriv WS", 1.0, "USD"),
+        Instrument("SPY", "S&P 500 Index", AssetClass.INDICES, ProviderType.DERIV_PUBLIC, "OTC_SPX", derivTf, "S&P 500 Index · live M1–D1 via Deriv WS", 1.0, "USD")
     )
 
     fun bySymbol(symbol: String): Instrument =
