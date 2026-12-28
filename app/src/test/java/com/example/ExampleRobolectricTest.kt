@@ -18,4 +18,14 @@ class ExampleRobolectricTest {
     val appName = context.getString(R.string.app_name)
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
   }
+
+  @Test
+  fun `notification tap intent contains symbol extra and charts tab`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val pendingIntent = com.example.core.SignalNotificationHelper.buildTapIntent(context, "EURUSD", 101)
+    val shadow = org.robolectric.Shadows.shadowOf(pendingIntent)
+    val intent = shadow.savedIntent
+    org.junit.Assert.assertEquals("EURUSD", intent.getStringExtra(com.example.core.SignalNotificationHelper.EXTRA_NAV_SYMBOL))
+    org.junit.Assert.assertEquals("CHARTS", intent.getStringExtra(com.example.core.SignalNotificationHelper.EXTRA_NAV_TAB))
+  }
 }

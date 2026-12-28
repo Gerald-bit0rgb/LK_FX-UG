@@ -42,7 +42,24 @@ object SignalNotificationHelper {
     const val CHANNEL_LIFECYCLE_NAME = "Trade Lifecycle & Journal"
     const val CHANNEL_LIFECYCLE_DESC = "Trade milestones, TP/SL target updates, and open journal trade tracking."
 
+    const val EXTRA_NAV_SYMBOL = "extra_nav_symbol"
+    const val EXTRA_NAV_TAB = "extra_nav_tab"
+
     private val LEGACY_CHANNELS = listOf("lkfx_trade_signals", "lkfx_price_alerts", "lkfx_trade_lifecycle")
+
+    fun buildTapIntent(context: Context, symbol: String, requestCode: Int): PendingIntent {
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_NAV_SYMBOL, symbol)
+            putExtra(EXTRA_NAV_TAB, "CHARTS")
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -143,15 +160,8 @@ object SignalNotificationHelper {
             append("TP1: $tp1 (${FormatUtils.formatRatio(plan.riskRewardTp1)}) · TP2: $tp2 ($rr2)")
         }
 
-        val tapIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            symbol.hashCode(),
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pending = buildTapIntent(context, symbol, ("sig_$symbol").hashCode())
+
 
         val targetChannel = if (statusLabel.contains("Developing", ignoreCase = true)) {
             CHANNEL_DEVELOPING
@@ -186,15 +196,8 @@ object SignalNotificationHelper {
         if (!hasNotificationPermission(context)) return
         ensureChannel(context)
 
-        val tapIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            ("alert_$symbol").hashCode(),
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pending = buildTapIntent(context, symbol, ("alert_$symbol").hashCode())
+
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(R.mipmap.ic_launcher)
@@ -234,15 +237,8 @@ object SignalNotificationHelper {
         val title = "$symbol $side · $milestoneLabel"
         val message = "Live: $liveStr | Entry: $entryStr | SL: $slStr | TP1: $tp1Str | TP2: $tp2Str"
 
-        val tapIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            ("life_$symbol").hashCode(),
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pending = buildTapIntent(context, symbol, ("life_$symbol").hashCode())
+
 
         val targetChannel = if (milestoneLabel.contains("SL", ignoreCase = true) || milestoneLabel.contains("Break-Even", ignoreCase = true) || milestoneLabel.contains("BE", ignoreCase = true)) {
             CHANNEL_SL_MOVEMENT
@@ -289,15 +285,8 @@ object SignalNotificationHelper {
         val title = "Journal $symbol $direction · $milestoneLabel"
         val message = "Live: $liveStr | Entry: $entryStr | SL: $slStr | TP: $tpStr"
 
-        val tapIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            ("trade_$tradeId").hashCode(),
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pending = buildTapIntent(context, symbol, ("trade_$tradeId").hashCode())
+
 
         val targetChannel = if (milestoneLabel.contains("SL", ignoreCase = true) || milestoneLabel.contains("BE", ignoreCase = true) || milestoneLabel.contains("Break-Even", ignoreCase = true)) {
             CHANNEL_SL_MOVEMENT

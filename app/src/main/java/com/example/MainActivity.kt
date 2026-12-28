@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -125,8 +126,15 @@ enum class TerminalTab(
 }
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        val pendingNavigationSymbol = mutableStateOf<String?>(null)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        handleNotificationNavigation(intent)
 
         // Ensure all system notification channels are registered immediately in Android OS App Info
         SignalNotificationHelper.ensureChannel(this)
@@ -143,12 +151,33 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationNavigation(intent)
+    }
+
+    private fun handleNotificationNavigation(intent: Intent?) {
+        val sym = intent?.getStringExtra(SignalNotificationHelper.EXTRA_NAV_SYMBOL)
+        if (!sym.isNullOrBlank()) {
+            pendingNavigationSymbol.value = sym.trim()
+        }
+    }
 }
 
 @Composable
 private fun LkFxRootApp() {
     val context = LocalContext.current
     var guestMode by remember { mutableStateOf(false) }
+    val pendingSym by MainActivity.pendingNavigationSymbol
+
+    // If app was opened by touching a notification, ensure we enter terminal directly
+    LaunchedEffect(pendingSym) {
+        if (pendingSym != null && Firebase.auth.currentUser == null) {
+            guestMode = true
+        }
+    }
     val firebaseReady = remember(context) {
         try {
             FirebaseApp.getApps(context).isNotEmpty()
@@ -443,6 +472,17 @@ private fun AuthenticatedTerminal(
     var currentTab by remember { mutableStateOf(TerminalTab.DASHBOARD) }
     var selectedMoreTool by remember { mutableStateOf<MoreTool?>(null) }
     var riskCalcPrefill by remember { mutableStateOf<RiskCalcPrefill?>(null) }
+
+    // When a notification is touched, automatically navigate to Charts and load that pair
+    val pendingNavSymbol by MainActivity.pendingNavigationSymbol
+    LaunchedEffect(pendingNavSymbol) {
+        pendingNavSymbol?.let { sym ->
+            tradingVm.selectInstrument(sym)
+            currentTab = TerminalTab.CHARTS
+            selectedMoreTool = null
+            MainActivity.pendingNavigationSymbol.value = null
+        }
+    }
 
     val openRiskCalc: (String, MarketBias, Double, Double, Double) -> Unit = { sym, dir, entry, sl, tp ->
         riskCalcPrefill = RiskCalcPrefill(sym, dir, entry, sl, tp)
