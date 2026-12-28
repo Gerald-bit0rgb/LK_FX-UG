@@ -803,72 +803,131 @@ class MarketDataService {
         }
     }
 
+    private data class MacroFeedSource(val name: String, val category: String, val url: String)
+
+    private val macroFeedSources = listOf(
+        MacroFeedSource("Federal Reserve", "Central Bank", "https://www.federalreserve.gov/feeds/press_all.xml"),
+        MacroFeedSource("Federal Reserve", "Monetary Policy", "https://www.federalreserve.gov/feeds/press_monetary.xml"),
+        MacroFeedSource("Bank of England", "Central Bank", "https://www.bankofengland.co.uk/rss/news"),
+        MacroFeedSource("European Central Bank", "Central Bank", "https://www.ecb.europa.eu/rss/press.html")
+    )
+
+    @Volatile private var macroNewsCache: Pair<Long, List<NewsArticle>>? = null
+    private val macroNewsTtlMs = 15 * 60_000L
+
     /**
-     * Fetches real macro/central-bank headlines from ECB public RSS feed.
-     * Never fabricates headlines if unreachable.
+     * Fetches real macro/central-bank headlines from verified public RSS feeds (Federal Reserve, Bank of England, ECB).
+     * Handles legacy Android SSL certificate trust paths gracefully and falls back to cached news.
      */
-    suspend fun fetchPublicMacroNews(): Result<List<NewsArticle>> = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder()
-                .url("https://www.ecb.europa.eu/rss/press.html")
-                .header("User-Agent", "LK_FX-Android/1.0")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(IllegalStateException("ECB RSS HTTP ${resp.code}"))
-                }
-                val xml = resp.body?.string().orEmpty()
-                val items = parseRss(xml, source = "European Central Bank", category = "Central Bank")
-                Result.success(items)
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
+    suspend fun fetchPublicMacroNews(forceRefresh: Boolean = false): Result<List<NewsArticle>> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = macroNewsCache
+        if (!forceRefresh && cached != null && (now - cached.first) < macroNewsTtlMs && cached.second.isNotEmpty()) {
+            return@withContext Result.success(cached.second)
         }
+
+        val collected = mutableListOf<NewsArticle>()
+        val errors = mutableListOf<String>()
+
+        for (source in macroFeedSources) {
+            try {
+                val req = Request.Builder()
+                    .url(source.url)
+                    .header("User-Agent", "LK_FX-Android/1.0 (Mobile; Android)")
+                    .header("Accept", "application/rss+xml, application/xml, text/xml, */*")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val xml = resp.body?.string().orEmpty()
+                        if (xml.isNotBlank()) {
+                            val parsed = parseRss(xml, source.name, source.category)
+                            if (parsed.isNotEmpty()) {
+                                collected.addAll(parsed)
+                            }
+                        }
+                    } else {
+                        errors += "${source.name} HTTP ${resp.code}"
+                    }
+                }
+            } catch (e: Exception) {
+                val msg = "${source.name}: ${e.javaClass.simpleName} (${e.localizedMessage ?: "SSL/Network error"})"
+                Log.w(TAG, "Macro feed fetch failed for ${source.name}: $msg")
+                errors += msg
+            }
+            if (collected.size >= 25) break
+        }
+
+        if (collected.isNotEmpty()) {
+            val distinct = collected.distinctBy { it.title }.take(35)
+            macroNewsCache = now to distinct
+            return@withContext Result.success(distinct)
+        }
+
+        if (cached != null && cached.second.isNotEmpty()) {
+            return@withContext Result.success(cached.second)
+        }
+
+        Result.failure(IllegalStateException(errors.firstOrNull() ?: "Unable to reach public central bank macro feeds."))
     }
 
-    private fun parseRss(xml: String, source: String, category: String): List<NewsArticle> {
+    private fun parseRss(xml: String, source: String, defaultCategory: String): List<NewsArticle> {
         val articles = mutableListOf<NewsArticle>()
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
         parser.setInput(StringReader(xml))
         var insideItem = false
-        var title = ""
-        var desc = ""
-        var link = ""
-        var pubDate = ""
+        val titleBuilder = StringBuilder()
+        val descBuilder = StringBuilder()
+        val linkBuilder = StringBuilder()
+        val pubDateBuilder = StringBuilder()
+        val catBuilder = StringBuilder()
         var tag = ""
         var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT && articles.size < 20) {
+
+        while (event != XmlPullParser.END_DOCUMENT && articles.size < 25) {
             when (event) {
                 XmlPullParser.START_TAG -> {
-                    tag = parser.name
-                    if (tag.equals("item", ignoreCase = true)) {
-                        insideItem = true; title = ""; desc = ""; link = ""; pubDate = ""
+                    tag = parser.name.lowercase(Locale.US)
+                    if (tag == "item") {
+                        insideItem = true
+                        titleBuilder.clear()
+                        descBuilder.clear()
+                        linkBuilder.clear()
+                        pubDateBuilder.clear()
+                        catBuilder.clear()
                     }
                 }
-                XmlPullParser.TEXT -> {
+                XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
                     if (insideItem) {
-                        val t = parser.text.trim()
-                        when (tag) {
-                            "title" -> if (title.isEmpty()) title = t
-                            "description" -> if (desc.isEmpty()) desc = t.replace(Regex("<[^>]*>"), "").trim()
-                            "link" -> if (link.isEmpty()) link = t
-                            "pubDate", "dc:date" -> if (pubDate.isEmpty()) pubDate = t
+                        val t = parser.text
+                        if (!t.isNullOrEmpty()) {
+                            when (tag) {
+                                "title" -> titleBuilder.append(t)
+                                "description" -> descBuilder.append(t)
+                                "link" -> linkBuilder.append(t.trim())
+                                "pubdate", "dc:date" -> pubDateBuilder.append(t)
+                                "category" -> catBuilder.append(t)
+                            }
                         }
                     }
                 }
                 XmlPullParser.END_TAG -> {
                     if (parser.name.equals("item", ignoreCase = true) && insideItem) {
                         insideItem = false
-                        if (title.isNotBlank()) {
+                        val cleanTitle = titleBuilder.toString().trim()
+                        if (cleanTitle.isNotBlank()) {
+                            val cleanDesc = descBuilder.toString().replace(Regex("<[^>]*>"), "").trim()
+                            val cleanLink = linkBuilder.toString().trim()
+                            val cleanPubDate = pubDateBuilder.toString().trim()
+                            val cleanCat = catBuilder.toString().trim().ifBlank { defaultCategory }
                             articles += NewsArticle(
-                                id = "${source}_${link.hashCode()}",
-                                title = title,
-                                summary = desc.take(260),
+                                id = "${source}_${cleanLink.hashCode()}_${cleanTitle.hashCode()}",
+                                title = cleanTitle,
+                                summary = cleanDesc.take(280),
                                 source = source,
-                                publishedText = pubDate.ifBlank { "Recent" },
-                                link = link,
-                                category = category
+                                publishedText = cleanPubDate.ifBlank { "Recent" },
+                                link = cleanLink,
+                                category = cleanCat
                             )
                         }
                     }

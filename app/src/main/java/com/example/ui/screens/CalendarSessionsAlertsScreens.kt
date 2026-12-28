@@ -310,7 +310,7 @@ fun CalendarAndNewsScreen(
             Spacer(Modifier.height(4.dp))
             SectionHeader(
                 title = "Central Bank & Macro News",
-                subtitle = "Verified public RSS · European Central Bank",
+                subtitle = "Verified public RSS · Federal Reserve & Central Banks",
                 trailing = {
                     IconButton(onClick = onRefreshNews) {
                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh news", tint = CyanInfo)
@@ -322,7 +322,7 @@ fun CalendarAndNewsScreen(
             state.newsLoading -> item { LoadingStateView("Fetching public macro headlines...") }
             state.newsError != null -> item { ErrorStateView(state.newsError, offline = true, onRetry = onRefreshNews) }
             state.news.isEmpty() -> item {
-                EmptyStateView(title = "No news items", message = "Tap refresh to fetch the latest ECB press releases.", actionLabel = "Refresh", onAction = onRefreshNews)
+                EmptyStateView(title = "No news items", message = "Tap refresh to fetch the latest central bank announcements.", actionLabel = "Refresh", onAction = onRefreshNews)
             }
             else -> items(state.news, key = { it.id }) { article ->
                 TerminalCard {

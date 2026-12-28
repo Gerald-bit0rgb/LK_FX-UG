@@ -590,10 +590,10 @@ class TradingViewModel(
         }
     }
 
-    fun fetchNews() {
+    fun fetchNews(forceRefresh: Boolean = false) {
         viewModelScope.launch {
             _state.update { it.copy(newsLoading = true, newsError = null) }
-            val res = marketService.fetchPublicMacroNews()
+            val res = marketService.fetchPublicMacroNews(forceRefresh)
             res.onSuccess { articles ->
                 _state.update { it.copy(news = articles, newsLoading = false) }
             }.onFailure { err ->
